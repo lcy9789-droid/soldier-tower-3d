@@ -35,6 +35,28 @@
 
   const TERRACE_H = 14; // Height of elevated buildable islands above the recessed cobblestone road (y=0)
 
+  // 17 Vivid Faction-Matched 3D Map Biomes (ground, Kill-Pocket, cobblestone road, sigils, ribbon, landmarks, minimap!)
+  const FACTION_BIOMES = {
+    scifi_bunker:   { label: "궤도 사령기지",   ground: 0x7ea6cf, pocket: 0xb8e0ff, road: 0x455366, sigil: 0x38bdf8, ribbon: 0x60a5fa, accent: 0x3b82f6, mini: "rgba(38, 68, 104, 0.92)",  sky: 0x08101c, landmark: "beacon" },
+    astral_pylon:   { label: "성좌 황금신전",   ground: 0xf5d073, pocket: 0x6be4ff, road: 0x7d6a48, sigil: 0x38bdf8, ribbon: 0xfacc15, accent: 0xeab308, mini: "rgba(96, 78, 32, 0.92)",   sky: 0x100e18, landmark: "crystal" },
+    bio_hive:       { label: "군체 포자둥지",   ground: 0x944ec2, pocket: 0xa8ff54, road: 0x4b2e5e, sigil: 0xa3e635, ribbon: 0xc084fc, accent: 0xa855f7, mini: "rgba(68, 28, 92, 0.92)",   sky: 0x11091a, landmark: "spore" },
+    pirate_deck:    { label: "황금 범선갑판",   ground: 0xd99052, pocket: 0xffe066, road: 0x734b2e, sigil: 0xf59e0b, ribbon: 0xef4444, accent: 0xef4444, mini: "rgba(92, 56, 24, 0.92)",   sky: 0x0c1622, landmark: "lantern" },
+    eastern_shrine: { label: "벚꽃 도리이신사", ground: 0xd994b8, pocket: 0xff7fa3, road: 0x6b5163, sigil: 0xf43f5e, ribbon: 0xfb7185, accent: 0xf43f5e, mini: "rgba(94, 42, 68, 0.92)",   sky: 0x160d19, landmark: "torii" },
+    frost_necro:    { label: "서리빙하 왕좌",   ground: 0x6fb8f0, pocket: 0xb8f3ff, road: 0x3f648a, sigil: 0x38bdf8, ribbon: 0x818cf8, accent: 0x6366f1, mini: "rgba(24, 66, 108, 0.92)",  sky: 0x071322, landmark: "crystal" },
+    shadow_throne:  { label: "심연 군주성채",   ground: 0x635596, pocket: 0xb794ff, road: 0x372f57, sigil: 0xa855f7, ribbon: 0x8b5cf6, accent: 0x7c3aed, mini: "rgba(44, 30, 84, 0.92)",   sky: 0x090616, landmark: "obelisk" },
+    hextech_clock:  { label: "헥스 태엽광장",   ground: 0x7bcad4, pocket: 0xffe270, road: 0x426670, sigil: 0x06b6d4, ribbon: 0xfacc15, accent: 0x06b6d4, mini: "rgba(22, 74, 86, 0.92)",   sky: 0x07151c, landmark: "gear" },
+    tribal_totem:   { label: "붉은협곡 토템",   ground: 0xd97554, pocket: 0xffae52, road: 0x7a4232, sigil: 0xf97316, ribbon: 0xef4444, accent: 0xdc2626, mini: "rgba(96, 42, 26, 0.92)",   sky: 0x180c09, landmark: "totem" },
+    dragon_altar:   { label: "고룡 화산제단",   ground: 0x994d4d, pocket: 0xff8a47, road: 0x542c2c, sigil: 0xf43f5e, ribbon: 0xfb923c, accent: 0xe11d48, mini: "rgba(92, 28, 28, 0.92)",   sky: 0x18080a, landmark: "crystal" },
+    moon_spire:     { label: "월광 에메랄드숲", ground: 0x5ec293, pocket: 0x8cffcc, road: 0x386952, sigil: 0x34d399, ribbon: 0x6ee7b7, accent: 0x10b981, mini: "rgba(20, 82, 58, 0.92)",   sky: 0x061712, landmark: "beacon" },
+    gold_cartel:    { label: "황금 공학금고",   ground: 0xe8b54f, pocket: 0xfff078, road: 0x7d602c, sigil: 0xfacc15, ribbon: 0xf59e0b, accent: 0xf59e0b, mini: "rgba(102, 74, 20, 0.92)",  sky: 0x161008, landmark: "gear" },
+    cyber_ark:      { label: "방주 전술갑판",   ground: 0xc2d8f7, pocket: 0xff8ed4, road: 0x485673, sigil: 0xf472b6, ribbon: 0x38bdf8, accent: 0xec4899, mini: "rgba(104, 38, 84, 0.92)",  sky: 0x0d1022, landmark: "ark" },
+    cursed_domain:  { label: "무한주령 영역",   ground: 0x5b72b8, pocket: 0x75c0ff, road: 0x323d69, sigil: 0x38bdf8, ribbon: 0xa855f7, accent: 0x38bdf8, mini: "rgba(28, 46, 98, 0.92)",   sky: 0x070a1c, landmark: "orb" },
+    cosmic_ki:      { label: "천하 성운무대",   ground: 0xe6be6e, pocket: 0xfff266, road: 0x736345, sigil: 0xfacc15, ribbon: 0x38bdf8, accent: 0xfacc15, mini: "rgba(96, 78, 28, 0.92)",   sky: 0x120f08, landmark: "orb" },
+    astral_hero:    { label: "아스트랄 시타델", ground: 0x88a8d6, pocket: 0xff8c8c, road: 0x485878, sigil: 0xef4444, ribbon: 0x38bdf8, accent: 0xef4444, mini: "rgba(42, 60, 96, 0.92)",   sky: 0x0a0f1d, landmark: "ark" },
+    abyss_legion:   { label: "지옥불 심연요새", ground: 0x755259, pocket: 0x6bff9e, road: 0x402a2e, sigil: 0x22c55e, ribbon: 0xef4444, accent: 0x22c55e, mini: "rgba(38, 72, 42, 0.92)",   sky: 0x0d120c, landmark: "obelisk" },
+  };
+  const DEFAULT_BIOME = FACTION_BIOMES.scifi_bunker;
+
   class BattlefieldRenderer3D {
     constructor(viewportEl, hudCanvas) {
       this.viewportEl = viewportEl;
@@ -663,9 +685,14 @@
     }
 
     /** Arrange all players (1P..8P) onto ONE unified Soldier TD multi-sector continent! */
-    syncArenaSectors(lanes, myPid = null) {
+    syncArenaSectors(lanes, myPid = null, buildersById = null) {
       if (!lanes || !lanes.length) return;
-      const sig = lanes.map((l) => `${l.player_id}:${l.color || ""}`).join("|");
+      const resolveTheme = (l) => {
+        if (l.builder && l.builder.visual_theme) return l.builder.visual_theme;
+        if (buildersById && l.builder_id && buildersById[l.builder_id]) return buildersById[l.builder_id].visual_theme;
+        return "scifi_bunker";
+      };
+      const sig = lanes.map((l) => `${l.player_id}:${l.color || ""}:${resolveTheme(l)}`).join("|");
       if (sig === this._arenaSig) {
         // Keep metadata fresh without rebuilding 3D geometry
         for (const l of lanes) {
@@ -698,10 +725,14 @@
         const [gx, gz] = slots[i % slots.length];
         const ox = gx * stepX;
         const oz = gz * stepZ;
+        const theme = resolveTheme(l);
+        const biome = FACTION_BIOMES[theme] || DEFAULT_BIOME;
         const sec = {
           player_id: l.player_id,
           name: l.name || "",
           color: l.color || "#38bdf8",
+          theme,
+          biome,
           gx,
           gz,
           ox,
@@ -769,22 +800,26 @@
       const ts = this.tileSize;
       const secs = this.sectors.length
         ? this.sectors
-        : [{ player_id: "_default", color: "#3b82f6", gx: 0, gz: 0, ox: 0, oz: 0, cx: this.mapW * 0.5, cz: this.mapH * 0.5 }];
+        : [{ player_id: "_default", color: "#3b82f6", theme: "scifi_bunker", biome: DEFAULT_BIOME, gx: 0, gz: 0, ox: 0, oz: 0, cx: this.mapW * 0.5, cz: this.mapH * 0.5 }];
       const isMulti = secs.length > 1;
 
-      // 1. Vast Abyssal Valley Floor beneath the entire Unified Multi-Player Continent!
+      // Match background atmosphere to single player's faction biome (or deep twilight sea for multi-biome arena!)
+      const skyHex = !isMulti && secs[0].biome ? secs[0].biome.sky : 0x0a131d;
+      if (this.scene && this.scene.background) this.scene.background.setHex(skyHex);
+      if (this.scene && this.scene.fog) this.scene.fog.color.setHex(skyHex);
+
+      // 1. Deep Abyssal Valley Floor beneath the entire Unified Multi-Player Continent (high contrast for vivid biomes!)
       const floorW = this.worldSpanX + 2600;
       const floorH = this.worldSpanZ + 2400;
       const valley = new THREE.Mesh(
         new THREE.PlaneGeometry(floorW, floorH),
-        new THREE.MeshStandardMaterial({ color: 0x091318, roughness: 0.96, metalness: 0.03 })
+        new THREE.MeshBasicMaterial({ color: !isMulti && secs[0].biome ? secs[0].biome.sky : 0x070e18 })
       );
       valley.rotation.x = -Math.PI * 0.5;
       valley.position.set(this.worldCenterX, -43, this.worldCenterZ);
-      valley.receiveShadow = true;
       this.terrainGroup.add(valley);
 
-      // 2. Collect ALL road / outer / Kill-Pocket tiles across ALL player sectors into just 3 GPU InstancedMeshes!
+      // 2. Collect ALL road / outer / Kill-Pocket tiles across ALL player sectors into 3 per-biome tinted GPU InstancedMeshes!
       const baseRoad = [];
       const baseOuter = [];
       const basePocket = [];
@@ -799,12 +834,13 @@
       }
 
       const dummy = new THREE.Object3D();
+      const tmpCol = new THREE.Color();
       const roadGeo = new THREE.BoxGeometry(ts, 42, ts);
       const roadMat = new THREE.MeshStandardMaterial({
         map: this.texRoadStone,
-        roughness: 0.90,
-        metalness: 0.05,
-        color: 0xd4c9be,
+        roughness: 0.88,
+        metalness: 0.06,
+        color: 0xffffff,
       });
       this.texRoadStone.repeat.set(0.5, 0.5);
       if (baseRoad.length) {
@@ -812,29 +848,34 @@
         instRoad.receiveShadow = true;
         let idx = 0;
         for (const s of secs) {
+          const bm = s.biome || DEFAULT_BIOME;
+          tmpCol.setHex(bm.road);
           for (const [c, r] of baseRoad) {
             dummy.position.set(s.ox + c * ts + ts * 0.5, -21, s.oz + r * ts + ts * 0.5);
             dummy.updateMatrix();
-            instRoad.setMatrixAt(idx++, dummy.matrix);
+            instRoad.setMatrixAt(idx, dummy.matrix);
+            instRoad.setColorAt(idx, tmpCol);
+            idx++;
           }
         }
+        if (instRoad.instanceColor) instRoad.instanceColor.needsUpdate = true;
         this.terrainGroup.add(instRoad);
       }
 
       const tileGeo = new THREE.BoxGeometry(ts - 0.35, TERRACE_H + 42, ts - 0.35);
       const outerMat = new THREE.MeshStandardMaterial({
         map: this.texIceStone,
-        roughness: 0.82,
-        metalness: 0.08,
-        color: 0xddd7cd,
+        roughness: 0.80,
+        metalness: 0.10,
+        color: 0xffffff,
       });
       const pocketMat = new THREE.MeshStandardMaterial({
         map: this.texGoldPocket,
-        roughness: 0.62,
-        metalness: 0.25,
-        color: 0xffe9b0,
-        emissive: 0x261704,
-        emissiveIntensity: 0.55,
+        roughness: 0.58,
+        metalness: 0.24,
+        color: 0xffffff,
+        emissive: 0x161616,
+        emissiveIntensity: 0.26,
       });
 
       if (baseOuter.length) {
@@ -843,12 +884,17 @@
         instOuter.receiveShadow = true;
         let idx = 0;
         for (const s of secs) {
+          const bm = s.biome || DEFAULT_BIOME;
+          tmpCol.setHex(bm.ground);
           for (const [c, r] of baseOuter) {
             dummy.position.set(s.ox + c * ts + ts * 0.5, (TERRACE_H - 42) * 0.5, s.oz + r * ts + ts * 0.5);
             dummy.updateMatrix();
-            instOuter.setMatrixAt(idx++, dummy.matrix);
+            instOuter.setMatrixAt(idx, dummy.matrix);
+            instOuter.setColorAt(idx, tmpCol);
+            idx++;
           }
         }
+        if (instOuter.instanceColor) instOuter.instanceColor.needsUpdate = true;
         this.terrainGroup.add(instOuter);
       }
       if (basePocket.length) {
@@ -857,44 +903,44 @@
         instPocket.receiveShadow = true;
         let idx = 0;
         for (const s of secs) {
+          const bm = s.biome || DEFAULT_BIOME;
+          tmpCol.setHex(bm.pocket);
           for (const [c, r] of basePocket) {
             dummy.position.set(s.ox + c * ts + ts * 0.5, (TERRACE_H - 42) * 0.5 + 0.8, s.oz + r * ts + ts * 0.5);
             dummy.updateMatrix();
-            instPocket.setMatrixAt(idx++, dummy.matrix);
+            instPocket.setMatrixAt(idx, dummy.matrix);
+            instPocket.setColorAt(idx, tmpCol);
+            idx++;
           }
         }
+        if (instPocket.instanceColor) instPocket.instanceColor.needsUpdate = true;
         this.terrainGroup.add(instPocket);
       }
 
-      // 3. Per-Sector Territory Borders, Crossroads Sigils, Waypoint Ribbon, Portals & Corner Props!
+      // 3. Per-Sector Faction Biome Borders, Crossroads Sigils, Waypoint Ribbon, Portals & Corner Landmarks!
       const crossroadRingGeo = new THREE.RingGeometry(11, 15.5, 24);
-      const lineMat = new THREE.LineDashedMaterial({
-        color: 0xfacc15,
-        dashSize: 10,
-        gapSize: 14,
-        transparent: true,
-        opacity: 0.35,
-      });
 
       for (const s of secs) {
         const ox = s.ox;
         const oz = s.oz;
+        const bm = s.biome || DEFAULT_BIOME;
 
-        // Player-Colored Territory Glowing Perimeter Strips (instantly distinguishes each player on the unified map!)
-        if (isMulti) {
-          const borderHex = new THREE.Color(s.color || "#38bdf8").getHex();
-          const bMat = new THREE.MeshBasicMaterial({ color: borderHex, transparent: true, opacity: 0.72 });
-          const stripThick = 8;
-          const north = new THREE.Mesh(new THREE.BoxGeometry(this.mapW + 16, 4, stripThick), bMat);
-          north.position.set(ox + this.mapW * 0.5, TERRACE_H + 1, oz - 6);
-          const west = new THREE.Mesh(new THREE.BoxGeometry(stripThick, 4, this.mapH + 16), bMat);
-          west.position.set(ox - 6, TERRACE_H + 1, oz + this.mapH * 0.5);
-          const south = new THREE.Mesh(new THREE.BoxGeometry(this.mapW * 0.54, 4, stripThick), bMat);
-          south.position.set(ox + this.mapW * 0.27, TERRACE_H + 1, oz + this.mapH + 6);
-          const east = new THREE.Mesh(new THREE.BoxGeometry(stripThick, 4, this.mapH * 0.52), bMat);
-          east.position.set(ox + this.mapW + 6, TERRACE_H + 1, oz + this.mapH * 0.26);
-          this.terrainGroup.add(north, west, south, east);
-        }
+        // Biome-Matched Territory Glowing Perimeter Trim (even in solo, a sleek accent trim frames your faction's concept!)
+        const borderHex = isMulti ? new THREE.Color(s.color || "#38bdf8").getHex() : bm.accent;
+        const bMat = new THREE.MeshBasicMaterial({ color: borderHex, transparent: true, opacity: isMulti ? 0.78 : 0.48 });
+        const stripThick = isMulti ? 8 : 5;
+        const north = new THREE.Mesh(new THREE.BoxGeometry(this.mapW + 16, 4, stripThick), bMat);
+        north.position.set(ox + this.mapW * 0.5, TERRACE_H + 1, oz - 6);
+        const west = new THREE.Mesh(new THREE.BoxGeometry(stripThick, 4, this.mapH + 16), bMat);
+        west.position.set(ox - 6, TERRACE_H + 1, oz + this.mapH * 0.5);
+        const south = new THREE.Mesh(new THREE.BoxGeometry(this.mapW * 0.54, 4, stripThick), bMat);
+        south.position.set(ox + this.mapW * 0.27, TERRACE_H + 1, oz + this.mapH + 6);
+        const east = new THREE.Mesh(new THREE.BoxGeometry(stripThick, 4, this.mapH * 0.52), bMat);
+        east.position.set(ox + this.mapW + 6, TERRACE_H + 1, oz + this.mapH * 0.26);
+        this.terrainGroup.add(north, west, south, east);
+
+        // Signature Faction 3D Corner Landmarks (Torii, Ark Neon Pylons, Crystals, Gears, Totems, Spore Pods, Obelisks!)
+        this._buildSectorBiomeLandmarks(ox, oz, bm);
 
         // Individual Bonus Shrine on solo diagonal chasm
         if (!isMulti) {
@@ -904,23 +950,26 @@
           bonusDais.position.set(bonusX, -34, bonusZ);
           bonusDais.receiveShadow = true;
           this.terrainGroup.add(bonusDais);
-          const bonusRim = new THREE.Mesh(new THREE.TorusGeometry(46, 2.4, 8, 28), this.matGold);
+          const bonusRim = new THREE.Mesh(
+            new THREE.TorusGeometry(46, 2.6, 8, 28),
+            new THREE.MeshBasicMaterial({ color: bm.sigil })
+          );
           bonusRim.rotation.x = Math.PI * 0.5;
           bonusRim.position.set(bonusX, -25, bonusZ);
           this.terrainGroup.add(bonusRim);
           const bonusProp = this._addPixelPropBillboard("prop_altar", bonusX, -24, bonusZ, 88, 88);
-          const bonusLight = new THREE.PointLight(0xfacc15, 1.8, 220, 1.5);
-          bonusLight.position.set(bonusX, 26, bonusZ);
+          const bonusLight = new THREE.PointLight(bm.accent, 1.9, 240, 1.5);
+          bonusLight.position.set(bonusX, 28, bonusZ);
           this.terrainGroup.add(bonusLight);
           this.portalObjects.push({ kind: "exit", mesh: bonusProp.mesh, halo: bonusRim, light: bonusLight, baseY: 42 });
         }
 
-        // 5 Glowing Golden Crossroads Sigils
+        // 5 Biome-Tinted Glowing Crossroads Sigils
         for (const key of this.crossroadSet) {
           const [c, r] = key.split(",").map(Number);
           const ring = new THREE.Mesh(
             crossroadRingGeo,
-            new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.62, side: THREE.DoubleSide })
+            new THREE.MeshBasicMaterial({ color: bm.sigil, transparent: true, opacity: 0.72, side: THREE.DoubleSide })
           );
           ring.rotation.x = -Math.PI * 0.5;
           ring.position.set(ox + c * ts + ts * 0.5, 0.8, oz + r * ts + ts * 0.5);
@@ -928,23 +977,23 @@
           this.crossroadRings.push(ring);
         }
 
-        // Subtle Dashed Waypoint Ribbon
+        // Biome-Colored Dashed Waypoint Flow Ribbon
         if (this.waypointsPx.length >= 2) {
           const pts = this.waypointsPx.map(([x, y]) => new THREE.Vector3(ox + x, 1.2, oz + y));
           const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
-          const pathLine = new THREE.Line(lineGeo, lineMat);
+          const sectorLineMat = new THREE.LineDashedMaterial({
+            color: bm.ribbon,
+            dashSize: 10,
+            gapSize: 14,
+            transparent: true,
+            opacity: 0.48,
+          });
+          const pathLine = new THREE.Line(lineGeo, sectorLineMat);
           pathLine.computeLineDistances();
           this.terrainGroup.add(pathLine);
         }
 
-        // Watchtowers & Braziers (skip extra PointLights on multi-sector arena to stay well inside WebGL light limits!)
-        for (const [cx, cz] of [
-          [ox - 22, oz - 20],
-          [ox + this.mapW + 22, oz - 20],
-          [ox - 22, oz + this.mapH + 12],
-        ]) {
-          this._addPixelPropBillboard("prop_tower", cx, -10, cz, 80, 102);
-        }
+        // Braziers (skip duplicate medieval watchtowers at corners so each faction's 3D Biome Landmarks shine cleanly!)
         const braziers = isMulti
           ? [[ox + 240, oz - 24], [ox + 680, oz - 24]]
           : [[ox + 240, oz - 24], [ox + 680, oz - 24], [ox - 24, oz + 380], [ox + this.mapW + 24, oz + 240]];
@@ -974,6 +1023,135 @@
 
       // 5. Pixel-Art Evergreen Pines framing the Outer Perimeter of the Unified World!
       this._buildNorthrendScenery(isMulti);
+    }
+
+    /** Build iconic low-poly 3D faction biome landmarks framing each player's fortress corners! */
+    _buildSectorBiomeLandmarks(ox, oz, bm) {
+      const accentMat = new THREE.MeshBasicMaterial({ color: bm.accent });
+      const sigilMat = new THREE.MeshBasicMaterial({ color: bm.sigil });
+      const baseMat = new THREE.MeshStandardMaterial({ color: bm.ground, roughness: 0.55, metalness: 0.35 });
+      const corners = [
+        [ox - 24, oz - 24],
+        [ox + this.mapW + 24, oz - 24],
+        [ox - 24, oz + this.mapH + 18],
+      ];
+      for (const [cx, cz] of corners) {
+        const g = new THREE.Group();
+        g.position.set(cx, TERRACE_H - 6, cz);
+        g.scale.setScalar(1.18);
+        const plinth = new THREE.Mesh(this.geo.cyl8, this.matDarkStone);
+        plinth.scale.set(18, 16, 18);
+        plinth.position.y = 4;
+        g.add(plinth);
+
+        if (bm.landmark === "ark") {
+          // Sleek white-titanium futuristic Ark Tactical Pylon + glowing neon-pink/cyan holographic rings!
+          const mast = new THREE.Mesh(this.geo.box1, new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.25, metalness: 0.65 }));
+          mast.scale.set(9, 54, 9);
+          mast.position.y = 36;
+          const halo1 = new THREE.Mesh(this.geo.torus, accentMat);
+          halo1.rotation.x = Math.PI * 0.5;
+          halo1.scale.setScalar(16);
+          halo1.position.y = 54;
+          const halo2 = new THREE.Mesh(this.geo.torus, sigilMat);
+          halo2.rotation.x = Math.PI * 0.5;
+          halo2.scale.setScalar(11);
+          halo2.position.y = 66;
+          g.add(mast, halo1, halo2);
+          this.crossroadRings.push(halo1);
+        } else if (bm.landmark === "torii") {
+          // Vermilion Eastern Shrine Torii Gate Pillar!
+          const redMat = new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.45 });
+          const p1 = new THREE.Mesh(this.geo.cyl8, redMat);
+          p1.scale.set(3.8, 44, 3.8);
+          p1.position.set(-12, 30, 0);
+          const p2 = p1.clone();
+          p2.position.x = 12;
+          const beamTop = new THREE.Mesh(this.geo.box1, redMat);
+          beamTop.scale.set(38, 5, 6);
+          beamTop.position.y = 52;
+          const beamSub = new THREE.Mesh(this.geo.box1, redMat);
+          beamSub.scale.set(30, 3.5, 4);
+          beamSub.position.y = 43;
+          const lantern = new THREE.Mesh(this.geo.octa, sigilMat);
+          lantern.scale.setScalar(5);
+          lantern.position.y = 35;
+          g.add(p1, p2, beamTop, beamSub, lantern);
+        } else if (bm.landmark === "crystal") {
+          // Towering Elemental Crystal Spire (Protoss Aiur / Icecrown Frost / Dragon Magma)
+          const cry = new THREE.Mesh(this.geo.octa, accentMat);
+          cry.scale.set(13, 34, 13);
+          cry.position.y = 44;
+          const ring = new THREE.Mesh(this.geo.torus, sigilMat);
+          ring.rotation.x = Math.PI * 0.5;
+          ring.scale.setScalar(15);
+          ring.position.y = 26;
+          g.add(cry, ring);
+          this.crossroadRings.push(ring);
+        } else if (bm.landmark === "spore") {
+          // Organic Zerg Bio-Spire Pod with glowing lime sacs
+          const stalk = new THREE.Mesh(this.geo.cone6, baseMat);
+          stalk.scale.set(14, 48, 14);
+          stalk.position.y = 34;
+          const pod = new THREE.Mesh(this.geo.sphere, sigilMat);
+          pod.scale.setScalar(9.5);
+          pod.position.y = 54;
+          g.add(stalk, pod);
+        } else if (bm.landmark === "gear") {
+          // Steampunk / Hextech Brass Gear Tower
+          const col = new THREE.Mesh(this.geo.cyl8, this.matGold);
+          col.scale.set(8, 40, 8);
+          col.position.y = 30;
+          const cog = new THREE.Mesh(this.geo.torus, sigilMat);
+          cog.scale.setScalar(14);
+          cog.position.y = 54;
+          g.add(col, cog);
+        } else if (bm.landmark === "totem") {
+          // Tribal War Totem Pillar with glowing fire cap
+          const pole = new THREE.Mesh(this.geo.cyl8, new THREE.MeshStandardMaterial({ color: 0x7c3f1d, roughness: 0.78 }));
+          pole.scale.set(7, 48, 7);
+          pole.position.y = 34;
+          const wing = new THREE.Mesh(this.geo.box1, accentMat);
+          wing.scale.set(28, 6, 4);
+          wing.position.y = 46;
+          const ember = new THREE.Mesh(this.geo.octa, sigilMat);
+          ember.scale.setScalar(6.5);
+          ember.position.y = 60;
+          g.add(pole, wing, ember);
+        } else if (bm.landmark === "obelisk") {
+          // Dark Shadow / Fel Abyss Monolith Obelisk
+          const ob = new THREE.Mesh(this.geo.box1, new THREE.MeshStandardMaterial({ color: 0x1e1b2e, roughness: 0.4, metalness: 0.5 }));
+          ob.scale.set(11, 56, 11);
+          ob.position.y = 38;
+          const rune = new THREE.Mesh(this.geo.octa, accentMat);
+          rune.scale.set(6, 12, 6);
+          rune.position.y = 72;
+          g.add(ob, rune);
+        } else if (bm.landmark === "orb") {
+          // Floating Domain / Ki Energy Orb Pillar
+          const ped = new THREE.Mesh(this.geo.cyl8, baseMat);
+          ped.scale.set(9, 28, 9);
+          ped.position.y = 24;
+          const orb = new THREE.Mesh(this.geo.sphere, accentMat);
+          orb.scale.setScalar(11);
+          orb.position.y = 50;
+          const ring = new THREE.Mesh(this.geo.torus, sigilMat);
+          ring.rotation.x = Math.PI * 0.35;
+          ring.scale.setScalar(17);
+          ring.position.y = 50;
+          g.add(ped, orb, ring);
+        } else {
+          // Sci-Fi / Moon / Pirate Glowing Beacon Spire
+          const spire = new THREE.Mesh(this.geo.cyl8, baseMat);
+          spire.scale.set(7.5, 44, 7.5);
+          spire.position.y = 32;
+          const cap = new THREE.Mesh(this.geo.octa, sigilMat);
+          cap.scale.setScalar(8.5);
+          cap.position.y = 58;
+          g.add(spire, cap);
+        }
+        this.terrainGroup.add(g);
+      }
     }
 
     _buildUnifiedArenaCenterAndBridges(secs) {
@@ -1107,7 +1285,7 @@
       if (!bpId) return null;
       let tex = this._spriteTexCache.get(bpId);
       if (tex) return tex;
-      tex = this._spriteLoader.load(`/assets/sprites/${bpId}.png?v=11`);
+      tex = this._spriteLoader.load(`/assets/sprites/${bpId}.png?v=16`);
       tex.magFilter = THREE.NearestFilter;
       tex.minFilter = THREE.NearestFilter;
       tex.generateMipmaps = false;
@@ -1285,6 +1463,7 @@
         dragon_altar: 0x291a1a,
         moon_spire: 0xdbeafe,
         gold_cartel: 0xd9a032,
+        cyber_ark: 0xe2e8f0,
         cursed_domain: 0x141322,
         cosmic_ki: 0x4b5563,
         astral_hero: 0x334155,
@@ -1292,8 +1471,8 @@
       };
       const baseMat = new THREE.MeshStandardMaterial({
         color: baseColorMap[theme] || 0x263143,
-        roughness: theme === "astral_pylon" || theme === "gold_cartel" ? 0.3 : 0.65,
-        metalness: theme === "astral_pylon" || theme === "gold_cartel" || theme === "astral_hero" ? 0.72 : 0.28,
+        roughness: theme === "astral_pylon" || theme === "gold_cartel" || theme === "cyber_ark" ? 0.28 : 0.65,
+        metalness: theme === "astral_pylon" || theme === "gold_cartel" || theme === "astral_hero" || theme === "cyber_ark" ? 0.72 : 0.28,
       });
 
       const sides = theme === "eastern_shrine" || theme === "cursed_domain" ? 4 : 8;
@@ -1417,6 +1596,25 @@
         brassRing.rotation.x = Math.PI * 0.5;
         brassRing.position.y = pedH + 0.2;
         root.add(brassRing);
+      } else if (theme === "cyber_ark") {
+        // Futuristic Ark Valkyrie neon-pink holographic tactical ring + orbiting cyan target drone!
+        const arkRing = new THREE.Mesh(
+          new THREE.TorusGeometry(14.2, 0.95, 8, 24),
+          new THREE.MeshBasicMaterial({ color: 0xec4899 })
+        );
+        arkRing.rotation.x = Math.PI * 0.5;
+        arkRing.position.y = pedH + 0.8;
+        root.add(arkRing);
+        animParts.push({ mesh: arkRing, kind: "bob", baseY: pedH + 1.1, amp: 1.0 });
+
+        const droneOrbit = new THREE.Group();
+        droneOrbit.position.y = pedH + 16;
+        const drone = new THREE.Mesh(this.geo.octa, new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+        drone.scale.setScalar(2.6);
+        drone.position.set(15.5, 0, 0);
+        droneOrbit.add(drone);
+        root.add(droneOrbit);
+        animParts.push({ mesh: droneOrbit, kind: "spinY", speed: 2.6 });
       } else if (theme === "tribal_totem") {
         const tuskMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.5 });
         for (const s of [-1, 1]) {
@@ -1500,6 +1698,25 @@
         cfg.eye = 0x2dd4bf;
         cfg.headgear = "goggles";
         cfg.cape = 0x0f766e;
+      } else if (theme === "cyber_ark") {
+        // Futuristic Ark Valkyrie neon-pink holographic tactical ring + orbiting cyan target drone!
+        const arkRing = new THREE.Mesh(
+          new THREE.TorusGeometry(14.2, 0.95, 8, 24),
+          new THREE.MeshBasicMaterial({ color: 0xec4899 })
+        );
+        arkRing.rotation.x = Math.PI * 0.5;
+        arkRing.position.y = pedH + 0.8;
+        root.add(arkRing);
+        animParts.push({ mesh: arkRing, kind: "bob", baseY: pedH + 1.1, amp: 1.0 });
+
+        const droneOrbit = new THREE.Group();
+        droneOrbit.position.y = pedH + 16;
+        const drone = new THREE.Mesh(this.geo.octa, new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+        drone.scale.setScalar(2.6);
+        drone.position.set(15.5, 0, 0);
+        droneOrbit.add(drone);
+        root.add(droneOrbit);
+        animParts.push({ mesh: droneOrbit, kind: "spinY", speed: 2.6 });
       } else if (theme === "tribal_totem") {
         cfg.skin = 0x4d7c0f;
         cfg.outfit = 0x7c2d12;
@@ -2927,32 +3144,52 @@
           const st = standingByPid.get(lane.player_id);
           const isMe = lane.player_id === myPid;
           const bIcon = st ? st.builder_icon : buildersById && buildersById[lane.builder_id] ? buildersById[lane.builder_id].icon : "🏰";
+          const biomeTag = sec.biome ? ` [${sec.biome.label}]` : "";
           const rankTxt = st ? `#${st.rank} ` : "";
           const lifeTxt = lane.alive ? `❤️${lane.lives}` : "💀탈락";
           const stackTxt = lane.alive && lane.stacked_waves >= 2 ? ` 🔥x${lane.stacked_waves}` : "";
-          const label = `${rankTxt}${bIcon} ${lane.name}${isMe ? " ★내 진영" : ""}  ${lifeTxt} · ${lane.gold}G${stackTxt}`;
+          const burstTxt = lane.alive && lane.full_burst ? " ⚡FULL BURST!" : "";
+          const label = `${rankTxt}${bIcon} ${lane.name}${isMe ? " ★" : ""}${biomeTag}  ${lifeTxt} · ${lane.gold}G${stackTxt}${burstTxt}`;
 
-          ctx.font = isMe ? "bold 12px sans-serif" : "bold 11px sans-serif";
+          ctx.font = isMe ? "bold 11.5px sans-serif" : "bold 10.5px sans-serif";
           const tw = ctx.measureText(label).width;
-          const bw = Math.max(128, tw + 22);
+          const bw = Math.max(138, tw + 22);
           const bh = 24;
           ctx.fillStyle = !lane.alive
             ? "rgba(30, 14, 18, 0.86)"
+            : lane.full_burst
+            ? "rgba(74, 16, 52, 0.94)"
             : isMe
             ? "rgba(15, 29, 54, 0.92)"
             : "rgba(9, 15, 28, 0.86)";
-          ctx.strokeStyle = !lane.alive ? "#ef4444" : isMe ? "#facc15" : lane.color || "#38bdf8";
-          ctx.lineWidth = isMe ? 2 : 1.4;
+          ctx.strokeStyle = !lane.alive ? "#ef4444" : lane.full_burst ? "#f472b6" : isMe ? "#facc15" : lane.color || "#38bdf8";
+          ctx.lineWidth = isMe || lane.full_burst ? 2 : 1.4;
           ctx.beginPath();
           ctx.roundRect(sx - bw * 0.5, sy - bh * 0.5, bw, bh, 7);
           ctx.fill();
           ctx.stroke();
 
-          ctx.fillStyle = !lane.alive ? "#fca5a5" : isMe ? "#fef08a" : "#f1f5f9";
+          ctx.fillStyle = !lane.alive ? "#fca5a5" : lane.full_burst ? "#fbcfe8" : isMe ? "#fef08a" : "#f1f5f9";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillText(label, sx, sy + 0.5);
         }
+      } else if (ownLane && ownLane.full_burst) {
+        // Solo Full Burst Hype Banner!
+        const bLabel = "⚡ FULL BURST ACTIVE! (+28% 공격 · +35% 공속 · +15% 치명)";
+        ctx.font = "bold 12px sans-serif";
+        const tw = ctx.measureText(bLabel).width + 26;
+        ctx.fillStyle = "rgba(74, 16, 52, 0.92)";
+        ctx.strokeStyle = "#f472b6";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect((this.viewW - tw) * 0.5, 12, tw, 28, 14);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#fbcfe8";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(bLabel, this.viewW * 0.5, 26);
       }
 
       // 1. Tower Tier / Mastery tiny crisp badges across ALL visible sectors
@@ -3079,7 +3316,7 @@
         ctx.restore();
       }
 
-      // 5. Own-sector Stacked Wave / Leak Danger Edge Glow
+      // 5. Own-sector Stacked Wave / Leak Danger OR Full Burst Edge Glow
       if ((ownLane && ownLane.stacked_waves >= 2) || this.leakFlash > 0) {
         if (this.leakFlash > 0) this.leakFlash = Math.max(0, this.leakFlash - dtSec);
         const alpha = Math.max(
@@ -3089,6 +3326,11 @@
         ctx.strokeStyle = `rgba(239, 68, 68, ${alpha})`;
         ctx.lineWidth = 10;
         ctx.strokeRect(5, 5, this.viewW - 10, this.viewH - 10);
+      } else if (ownLane && ownLane.full_burst) {
+        const bAlpha = 0.26 + 0.14 * Math.sin(now * 0.014);
+        ctx.strokeStyle = `rgba(236, 72, 153, ${bAlpha})`;
+        ctx.lineWidth = 8;
+        ctx.strokeRect(4, 4, this.viewW - 8, this.viewH - 8);
       }
 
       // 6. Tactical Creep Hover Tooltip
@@ -3189,7 +3431,7 @@
         const sh = this.mapH * scaleZ;
         const isMe = lane.player_id === myPid;
 
-        ctx.fillStyle = lane.alive ? "rgba(20, 34, 52, 0.92)" : "rgba(38, 16, 20, 0.82)";
+        ctx.fillStyle = lane.alive ? (sec.biome ? sec.biome.mini : "rgba(20, 34, 52, 0.92)") : "rgba(38, 16, 20, 0.82)";
         ctx.fillRect(sx, sy, sw, sh);
         ctx.strokeStyle = isMe ? "#facc15" : lane.color || "#38bdf8";
         ctx.lineWidth = isMe ? 1.5 : 1.0;

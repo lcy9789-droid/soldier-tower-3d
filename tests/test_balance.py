@@ -37,9 +37,9 @@ def test_wc3_combat_math() -> None:
 
 def test_builders_and_waves_integrity() -> None:
     assert len(WAVES) == 75
-    assert len(REGULAR_BUILDERS) == 12
+    assert len(REGULAR_BUILDERS) == 13
     assert len(HIDDEN_BUILDERS) == 4
-    assert len(BUILDERS) == 16
+    assert len(BUILDERS) == 17
 
     for b in BUILDERS:
         assert len(b.towers) == 6, f"{b.id} must have 6 towers"
@@ -65,7 +65,7 @@ def test_builders_and_waves_integrity() -> None:
     assert WAVES[50].count == 15 and WAVES[50].bounty == 6 and WAVES[50].clear_bonus == 10
     assert WAVES[72].count == 15 and WAVES[72].bounty == 80 and WAVES[72].clear_bonus == 10
     assert WAVES[74].count == 1 and WAVES[74].bounty == 3000 and WAVES[74].clear_bonus == 10  # W75 Final Boss
-    print("[PASS] All 16 builders (96 towers), exact Soldier TD prices & 75 wave bounties verified.")
+    print("[PASS] All 17 builders (102 towers), exact Soldier TD prices & 75 wave bounties verified.")
 
 
 def test_first_clear_wave_overlap_rule() -> None:
@@ -153,13 +153,22 @@ def test_racial_passives_active() -> None:
     assert res["refund"] == 28, f"Goblin should refund 95% (int(30*0.95)=28G), got {res['refund']}"
     # Protoss magic pierce vs Magic Immune
     assert compute_wc3_damage(100, "magic", "heavy", 0, magic_immune=True, magic_pierce=0.45) > 85.0
-    print("[PASS] Racial passives (Zerg -22% discount, Goblin 95% refund/+22% kill gold, Protoss magic pierce) verified!")
+    # NIKKE Ark Valkyrie Full Burst cycle (4s ON out of every 12s: +28% dmg, +35% spd)
+    eng_n = SoldierTDEngine(GameConfig(max_waves=10, prep_seconds=0.5), seed=9)
+    eng_n.add_player("n", "Nikke", builder_id="nikke")
+    eng_n.start_match()
+    pn = eng_n.players["n"]
+    assert not pn.is_full_burst_active(2.0)
+    assert pn.is_full_burst_active(9.5)
+    assert pn.global_dmg_mult(1, 9.5) > pn.global_dmg_mult(1, 2.0) + 0.25
+    assert pn.global_spd_mult(9.5) > pn.global_spd_mult(2.0) + 0.30
+    print("[PASS] Racial passives (Zerg -22% discount, Goblin 95% refund/+22% kill gold, Protoss magic pierce, NIKKE Full Burst) verified!")
 
 
 def test_full_75_wave_balance_sweep() -> None:
     """Run a realistic 4-player match (Easy/Normal/Hard/Pro) and a solo Pro 75R challenge."""
-    # 1. Solo Pro 75R Clear Test (across 4 diverse IP builders including Hidden JJK!)
-    for bid in ("soldier", "strawhat", "demonslayer", "hidden_jjk"):
+    # 1. Solo Pro 75R Clear Test (across 5 diverse IP builders including NIKKE & Hidden JJK!)
+    for bid in ("soldier", "nikke", "strawhat", "demonslayer", "hidden_jjk"):
         eng = SoldierTDEngine(GameConfig(max_waves=75, prep_seconds=0.5, trigger_delay=3.0, difficulty="classic"), seed=77)
         eng.add_player("pro", f"Pro_{bid}", is_ai=True, ai_difficulty="pro", builder_id=bid)
         eng.start_match()

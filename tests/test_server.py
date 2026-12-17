@@ -115,7 +115,7 @@ async def run_tests() -> None:
         code, cat_bytes = await http_get("127.0.0.1", port, "/api/catalog")
         assert code == 200
         cat = json.loads(cat_bytes.decode("utf-8"))
-        assert len(cat["builders"]) == 16 and len(cat["waves_preview"]) == 75
+        assert len(cat["builders"]) == 17 and len(cat["waves_preview"]) == 75
         print("[PASS] HTTP static files & /api/catalog verified.")
 
         # 2. Connect TWO live WebSocket players

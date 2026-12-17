@@ -1,4 +1,4 @@
-"""16 IP-Safe Original Homage Builders (12 Regular + 4 Hidden) with Strong Racial Passives & Visual Themes.
+"""17 IP-Safe Original Homage Builders (13 Regular + 4 Hidden) with Strong Racial Passives & Visual Themes.
 
 Every faction pays loving homage to iconic sci-fi, anime, and fantasy archetypes using
 100% original trademark-safe names, a distinct 3D architectural `visual_theme`, and a
@@ -50,6 +50,11 @@ class RacialTrait:
     rage_spd_bonus: float = 0.0
     unique_tower_dmg_bonus: float = 0.0
     wave5_bonus_gold: int = 0
+    burst_cycle_sec: float = 0.0
+    burst_dur_sec: float = 0.0
+    burst_dmg_bonus: float = 0.0
+    burst_spd_bonus: float = 0.0
+    burst_crit_add: float = 0.0
 
     def to_dict(self) -> dict:
         return {
@@ -59,6 +64,8 @@ class RacialTrait:
             "cost_mult": self.cost_mult,
             "sell_refund_rate": self.sell_refund_rate,
             "kill_gold_mult": self.kill_gold_mult,
+            "burst_cycle_sec": self.burst_cycle_sec,
+            "burst_dur_sec": self.burst_dur_sec,
         }
 
 
@@ -720,6 +727,40 @@ BUILDERS: list[BuilderDef] = [
             _t("goblin", 4, ("다연장 로켓포", "융단 폭격포", "황금 미사일포"), "siege", 270, 431, 0.88, 235, "🚀", "#f97316", "멀티로켓공성", "cannon", multishot=2, splash_radius=70),
             _t("goblin", 5, ("증기 가속기", "태엽 공학오라", "하이퍼 발전탑"), "normal", 810, 815, 1.35, 190, "⏱️", "#facc15", "초고속오라/크리", "bullet", aura_range=165, aura_spd_pct=0.28, crit_chance=0.22, crit_mult=2.2),
             _t("goblin", 6, ("황금 둠스데이 메카", "타이탄 파쇄기", "핵융합 포트리스"), "chaos", 1810, 1869, 1.42, 245, "🤖", "#eab308", "궁극/핵미사일", "cannon", lumber=2, ult=True, multishot=2, splash_radius=95, armor_shred=9.5, stun_chance=0.18),
+        ),
+    ),
+
+    # -------------------------------------------------------------------------
+    # 13. ARK VALKYRIE SQUAD (방주 전술 미소녀 건슈터 오마주 · 풀 버스트 체인)
+    # -------------------------------------------------------------------------
+    BuilderDef(
+        id="nikke",
+        name="방주 발키리 소대",
+        subtitle="풀 버스트 체인 & 전술 화력 집중",
+        description="12초마다 4초간 풀 버스트 발동! 전 소대 공격력 +28%, 공속 +35%, 치명타 +15%가 폭발하는 전술 사격 소대입니다.",
+        icon="🔫",
+        color="#ec4899",
+        visual_theme="cyber_ark",
+        difficulty="표준",
+        hidden=False,
+        tags=("방주슈팅", "풀버스트폭딜", "치명·공속↑"),
+        trait=RacialTrait(
+            name="풀 버스트 체인 (FULL BURST)",
+            ip_tag="방주 전술슈팅",
+            summary="매 12초마다 4초간 풀 버스트 발동: 전 타워 공격력 +28% · 공속 +35% · 치명타 확률 +15% 폭증!",
+            burst_cycle_sec=12.0,
+            burst_dur_sec=4.0,
+            burst_dmg_bonus=0.28,
+            burst_spd_bonus=0.35,
+            burst_crit_add=0.15,
+        ),
+        towers=(
+            _t("nikke", 1, ("붉은 돌격병", "카운터스 돌격병", "진홍의 지휘병"), "piercing", 10, 11, 1.55, 190, "🔫", "#f43f5e", "관통속사/크리", "bullet", crit_chance=0.14, crit_mult=2.0),
+            _t("nikke", 2, ("유탄 사수", "중화기 유탄병", "전술 파쇄 사수"), "normal", 30, 50, 1.02, 188, "💣", "#f59e0b", "일반광역/방깎스턴", "cannon", splash_radius=58, armor_shred=5.0, stun_chance=0.10, stun_dur=0.45),
+            _t("nikke", 3, ("은빛 저격수", "바이저 스나이퍼", "백설 관통저격수"), "magic", 90, 146, 0.98, 230, "🎯", "#f472b6", "장거리/슬로우오라", "beam", slow_pct=0.34, aura_range=155, aura_dmg_pct=0.18),
+            _t("nikke", 4, ("전술 미니건", "쌍열 개틀링병", "기계날개 중화기"), "piercing", 270, 185, 1.95, 200, "⚙️", "#38bdf8", "멀티속사/화상", "bullet", multishot=2, burn_dps_ratio=0.22),
+            _t("nikke", 5, ("홍련 검호", "화무십일홍 검객", "전설의 방랑검호"), "siege", 810, 940, 1.32, 190, "⚔️", "#ef4444", "광역공성/극치명", "slash", splash_radius=82, crit_chance=0.30, crit_mult=2.6, armor_shred=7.0),
+            _t("nikke", 6, ("여명의 필그림", "천익의 성녀", "여신부대 총사령관"), "chaos", 1810, 1420, 1.68, 255, "👼", "#ec4899", "궁극/필그림오라", "beam", lumber=2, ult=True, multishot=2, splash_radius=90, crit_chance=0.28, crit_mult=2.6, armor_shred=9.5, aura_range=175, aura_spd_pct=0.22),
         ),
     ),
 

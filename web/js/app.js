@@ -276,9 +276,9 @@
       }, 20);
     }
 
-    // Build / maintain ALL players together on ONE unified 3D arena!
+    // Build / maintain ALL players together on ONE unified 3D arena (with faction biomes)!
     if (app.renderer && lanes.length) {
-      app.renderer.syncArenaSectors(lanes, app.clientId);
+      app.renderer.syncArenaSectors(lanes, app.clientId, app.buildersById);
     }
 
     app.uiState.isOwnLane = !!(ownLane && ownLane.player_id === app.clientId && ownLane.alive);

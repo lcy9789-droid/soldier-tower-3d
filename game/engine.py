@@ -246,15 +246,25 @@ class PlayerState:
         tr = self.builder.trait.sell_refund_rate
         return tr if tr > 0.0 else SELL_REFUND_RATE
 
-    def global_dmg_mult(self, current_wave: int = 0) -> float:
+    def is_full_burst_active(self, game_time: float = 0.0) -> bool:
+        tr = self.builder.trait
+        if tr.burst_cycle_sec <= 0.0 or tr.burst_dur_sec <= 0.0 or game_time <= 0.0:
+            return False
+        # Burst starts on the last burst_dur_sec of every cycle (or first 4s after 4s warmup: phase >= cycle - dur)
+        phase = game_time % tr.burst_cycle_sec
+        return phase >= (tr.burst_cycle_sec - tr.burst_dur_sec)
+
+    def global_dmg_mult(self, current_wave: int = 0, game_time: float = 0.0) -> float:
         tr = self.builder.trait
         wave_bonus = tr.wave_dmg_scaling * max(0, current_wave) if tr.wave_dmg_scaling > 0 else 0.0
-        return 1.0 + self.lumber_upgrades["attack"] * 0.08 + wave_bonus
+        burst_bonus = tr.burst_dmg_bonus if self.is_full_burst_active(game_time) else 0.0
+        return 1.0 + self.lumber_upgrades["attack"] * 0.08 + wave_bonus + burst_bonus
 
-    def global_spd_mult(self) -> float:
+    def global_spd_mult(self, game_time: float = 0.0) -> float:
         tr = self.builder.trait
         rage = tr.rage_spd_bonus if (tr.rage_spd_bonus > 0 and self.lives < self.max_lives) else 0.0
-        return 1.0 + self.lumber_upgrades["speed"] * 0.06 + rage
+        burst_spd = tr.burst_spd_bonus if self.is_full_burst_active(game_time) else 0.0
+        return 1.0 + self.lumber_upgrades["speed"] * 0.06 + rage + burst_spd
 
 
 class SoldierTDEngine:
@@ -894,8 +904,8 @@ class SoldierTDEngine:
                 c.x, c.y = position_along_path(c.dist)
 
         # 4. Update towers & firing
-        g_dmg = p.global_dmg_mult(self.global_wave)
-        g_spd = p.global_spd_mult()
+        g_dmg = p.global_dmg_mult(self.global_wave, self.game_time)
+        g_spd = p.global_spd_mult(self.game_time)
 
         for t in p.towers:
             bp = p.builder.get_tower(t.blueprint_id)
@@ -1028,9 +1038,13 @@ class SoldierTDEngine:
         target: Creep,
         raw_dmg: float,
     ) -> None:
-        # Crit roll
-        is_crit = ab.crit_chance > 0.0 and self.rng.random() < ab.crit_chance
-        hit_raw = raw_dmg * ab.crit_mult if is_crit else raw_dmg
+        # Crit roll (boosted during Full Burst!)
+        tr = p.builder.trait
+        burst_on = p.is_full_burst_active(self.game_time)
+        eff_crit_chance = min(0.85, ab.crit_chance + (tr.burst_crit_add if burst_on else 0.0))
+        eff_crit_mult = ab.crit_mult if ab.crit_chance > 0.0 else 2.0
+        is_crit = eff_crit_chance > 0.0 and self.rng.random() < eff_crit_chance
+        hit_raw = raw_dmg * eff_crit_mult if is_crit else raw_dmg
 
         # Emit projectile FX (include target_id so 3D client triggers crisp white hit-flash!)
         if len(p.fx_events) < 42:
@@ -1555,8 +1569,8 @@ class SoldierTDEngine:
             return None
 
         tr = p.builder.trait
-        g_dmg = p.global_dmg_mult(self.global_wave)
-        g_spd = p.global_spd_mult()
+        g_dmg = p.global_dmg_mult(self.global_wave, self.game_time)
+        g_spd = p.global_spd_mult(self.game_time)
         g_rng = p.global_range_mult()
 
         towers_data = []
@@ -1662,6 +1676,7 @@ class SoldierTDEngine:
             "focus_creep_id": p.focus_creep_id,
             "stacked_waves": p.stacked_wave_count(),
             "active_waves": sorted(p.active_wave_numbers()),
+            "full_burst": p.is_full_burst_active(self.game_time),
             "towers": towers_data,
             "creeps": creeps_data,
             "fx": fx_slice,

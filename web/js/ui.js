@@ -2,6 +2,26 @@
  * DOM UI Rendering Helpers for Soldier Tower Multiplayer.
  */
 (function () {
+  const BIOME_KO = {
+    scifi_bunker: "궤도 사령기지",
+    astral_pylon: "성좌 황금신전",
+    bio_hive: "군체 포자둥지",
+    pirate_deck: "황금 범선갑판",
+    eastern_shrine: "벚꽃 도리이신사",
+    frost_necro: "서리빙하 왕좌",
+    shadow_throne: "심연 군주성채",
+    hextech_clock: "헥스 태엽광장",
+    tribal_totem: "붉은협곡 토템",
+    dragon_altar: "고룡 화산제단",
+    moon_spire: "월광 에메랄드숲",
+    gold_cartel: "황금 공학금고",
+    cyber_ark: "방주 전술갑판",
+    cursed_domain: "무한주령 영역",
+    cosmic_ki: "천하 성운무대",
+    astral_hero: "아스트랄 시타델",
+    abyss_legion: "지옥불 심연요새",
+  };
+
   const TRAIT_KO = {
     air: "공중",
     magic_immune: "마면",
@@ -195,7 +215,7 @@
             <div class="builder-card ${sel}" data-builder="${b.id}">
               <div class="builder-card-top">
                 <div class="builder-card-title">
-                  <img class="pixel-sprite-card" src="/assets/sprites/${b.id}_t6.png?v=11" alt="" />
+                  <img class="pixel-sprite-card" src="/assets/sprites/${b.id}_t6.png?v=16" alt="" />
                   <span>${escapeHtml(b.name)}</span>
                 </div>
                 ${ipBadge}
@@ -226,7 +246,7 @@
             <span style="font-size:24px;">🎲</span>
             <div>
               <h3 style="color:#facc15;">-R 랜덤 건설자 선택됨! (시작 보너스 +10G)</h3>
-              <p class="muted" style="font-size:12px;">게임 시작 시 오리지널 오마주 일반 진영 12종 중 1종, 또는 <b>15% 확률로 전설의 히든 진영 4종</b> 중 1종이 배정됩니다!</p>
+              <p class="muted" style="font-size:12px;">게임 시작 시 오리지널 오마주 일반 진영 13종 중 1종, 또는 <b>15% 확률로 전설의 히든 진영 4종</b> 중 1종이 배정됩니다!</p>
             </div>
           </div>
           <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px;">
@@ -235,7 +255,7 @@
                 (h) => `
               <div class="preview-tower ult">
                 <div style="display:flex;align-items:center;gap:6px;font-weight:800;color:#34d399;">
-                  <img class="pixel-sprite-card" src="/assets/sprites/${h.id}_t6.png?v=11" alt="" />
+                  <img class="pixel-sprite-card" src="/assets/sprites/${h.id}_t6.png?v=16" alt="" />
                   <span>${escapeHtml(h.name)}</span>
                 </div>
                 <div style="color:#fde047;font-size:10.5px;margin-top:2px;">★ ${escapeHtml(h.trait ? h.trait.name : "")}</div>
@@ -252,10 +272,11 @@
       const traitHtml = b.trait
         ? `<div class="trait-banner"><strong>★ 종족 고유 특성 [${escapeHtml(b.trait.name)}]</strong> — ${escapeHtml(b.trait.summary)}</div>`
         : "";
+      const biomeName = BIOME_KO[b.visual_theme] || "전술 요새";
       box.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
           <div>
-            <h3 style="color:${b.color};">${b.icon} ${escapeHtml(b.name)} <span class="muted-tag">— ${escapeHtml(b.subtitle)}</span></h3>
+            <h3 style="color:${b.color};">${b.icon} ${escapeHtml(b.name)} <span class="tag" style="background:rgba(56,189,248,0.18);color:#7dd3fc;margin-left:4px;">🗺️ ${biomeName}</span> <span class="muted-tag">— ${escapeHtml(b.subtitle)}</span></h3>
             ${traitHtml}
           </div>
         </div>
@@ -266,7 +287,7 @@
             <div class="preview-tower ${t.is_ultimate ? "ult" : ""}">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
                 <div style="display:flex;align-items:center;gap:5px;min-width:0;">
-                  <img class="pixel-sprite-preview" src="/assets/sprites/${t.id}.png?v=11" alt="" />
+                  <img class="pixel-sprite-preview" src="/assets/sprites/${t.id}.png?v=16" alt="" />
                   <b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(t.name)}</b>
                 </div>
                 <span class="atk-badge atk-${t.attack_type}">${atkKo[t.attack_type]}</span>
@@ -479,7 +500,7 @@
               <button class="build-btn ${bp.is_ultimate ? "ult" : ""}" data-bp="${bp.id}" title="${escapeHtml(tip)}">
                 <span class="build-hotkey">${bp.slot}</span>
                 <div class="build-sprite-head">
-                  <img class="pixel-sprite-build" src="/assets/sprites/${bp.id}.png?v=11" alt="" />
+                  <img class="pixel-sprite-build" src="/assets/sprites/${bp.id}.png?v=16" alt="" />
                   <div class="build-meta">
                     <div class="build-name">${escapeHtml(bp.name)}</div>
                     <div class="build-role">${escapeHtml(bp.role_tag)}</div>
@@ -579,7 +600,7 @@
       box.innerHTML = `
         <div class="insp-head">
           <div class="insp-title" style="display:flex;align-items:center;gap:6px;">
-            <img class="pixel-sprite-insp" src="/assets/sprites/${t.bp_id}.png?v=11" alt="" />
+            <img class="pixel-sprite-insp" src="/assets/sprites/${t.bp_id}.png?v=16" alt="" />
             <span>${escapeHtml(t.name)}</span>
             <span class="atk-badge atk-${t.attack_type}">${atkKo}</span>
           </div>
