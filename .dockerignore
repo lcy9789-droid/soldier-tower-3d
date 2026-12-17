@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+.git/
+tests/
+desktop/
+SoldierTower.exe
+run_desktop.sh
+server_url.txt
+*.log

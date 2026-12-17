@@ -1,0 +1,4 @@
+# Render 배포 후 발급된 주소를 아래처럼 한 줄로 적어 server_url.txt 로 저장하면
+# SoldierTower.exe 실행 시 자동으로 24시간 공용 서버에 접속합니다!
+# 예: https://soldier-tower-3d.onrender.com
+# (파일을 비우거나 삭제하면 로컬 내 PC 서버 모드로 실행됩니다.)

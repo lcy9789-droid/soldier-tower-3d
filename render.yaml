@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: soldier-tower-3d
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: "true"
+    startCommand: "python3 server.py --host 0.0.0.0 --port $PORT"
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: PYTHONUNBUFFERED
+        value: "1"

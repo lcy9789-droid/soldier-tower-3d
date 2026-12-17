@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>솔저타워 — Soldier Tower 3D</title>
+  <link rel="icon" type="image/jpeg" href="/assets/app_icon.jpg" />
+  <link rel="stylesheet" href="/styles.css?v=11" />
+</head>
+<body>
+  <div id="app">
+    <!-- ==================== HOME / SERVER BROWSER SCREEN ==================== -->
+    <section id="screen-home" class="screen active">
+      <div class="home-backdrop"></div>
+      <div class="home-container">
+        <header class="hero-header">
+          <div class="hero-crest-row">
+            <img src="/assets/app_icon.jpg" alt="Soldier Tower Emblem" class="hero-emblem" />
+            <div style="text-align:left;">
+              <div class="hero-badge">COMPETITIVE TOWER DEFENSE · 3D DESKTOP EDITION</div>
+              <h1 class="hero-title">솔저타워 <span class="gold-text">SOLDIER TOWER 3D</span></h1>
+            </div>
+          </div>
+          <p class="hero-subtitle">
+            원작 75라운드 풀스케일 · 5교차로 &amp; 5개 킬포켓 섬 · 클래식 공/방 상성 &amp; 방깎 공식 · 16종 오리지널 진영(히든 4종)<br />
+            <strong>선클리어 즉시 다음 웨이브 합류!</strong> 한 명이 먼저 정리하면 나머지 유저는 웨이브를 겹쳐 막아야 하는 극한의 멀티플레이어 디펜스
+          </p>
+        </header>
+
+        <div class="home-grid">
+          <!-- Left: Profile & Quick Play & Create Room -->
+          <div class="panel card-glow">
+            <h2 class="panel-title">🎮 지휘관 설정 &amp; 빠른 대전</h2>
+            <div class="form-row">
+              <label for="input-nickname">닉네임</label>
+              <input id="input-nickname" type="text" maxlength="16" placeholder="지휘관 닉네임 입력" value="" />
+            </div>
+
+            <div class="quick-actions">
+              <button id="btn-quick-4p" class="btn btn-gold btn-lg">
+                <span>⚔️ 빠른 4인 대전 (나 + AI 3 · 75R)</span>
+                <small>바로 로비로 진입해 건설자 선택 후 시작</small>
+              </button>
+              <button id="btn-quick-8p" class="btn btn-crimson btn-lg">
+                <span>🔥 8인 풀방 배틀로얄 (나 + AI 7 · 75R)</span>
+                <small>원작 풀방 웨이브 압박 체험</small>
+              </button>
+              <button id="btn-quick-solo" class="btn btn-secondary">
+                <span>🧘 솔로 75R 퍼펙트 클리어 연습</span>
+              </button>
+            </div>
+
+            <div class="divider"><span>또는 커스텀 멀티 방 만들기</span></div>
+
+            <div class="create-room-grid">
+              <div class="form-row">
+                <label for="input-room-title">방 제목</label>
+                <input id="input-room-title" type="text" maxlength="26" placeholder="예: 솔타 75R 고수만" />
+              </div>
+              <div class="form-row-2">
+                <div>
+                  <label for="select-create-waves">라운드</label>
+                  <select id="select-create-waves">
+                    <option value="75" selected>75R (원작 풀스케일)</option>
+                    <option value="35">35R (단축 대전)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="select-create-difficulty">난이도</label>
+                  <select id="select-create-difficulty">
+                    <option value="normal">입문 (쉬움)</option>
+                    <option value="classic" selected>원작 솔타 (표준)</option>
+                    <option value="hell">지옥문 (극한)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div>
+                  <label for="select-create-lives">시작 라이프</label>
+                  <select id="select-create-lives">
+                    <option value="15">15 (하드코어)</option>
+                    <option value="20" selected>20 (표준)</option>
+                    <option value="30">30 (여유)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="select-create-delay">선클리어 → 다음 웨이브</label>
+                  <select id="select-create-delay">
+                    <option value="2">2초 (극한 속공)</option>
+                    <option value="5" selected>5초 (원작 표준)</option>
+                    <option value="8">8초 (여유)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="select-create-hidden">-R 히든 건설자</label>
+                <select id="select-create-hidden">
+                  <option value="1" selected>허용 (15% 확률)</option>
+                  <option value="0">비허용 (공정 대전)</option>
+                </select>
+              </div>
+              <button id="btn-create-room" class="btn btn-primary btn-block">🏰 커스텀 방 생성</button>
+            </div>
+          </div>
+
+          <!-- Right: Live Room List & Join by Code -->
+          <div class="panel">
+            <div class="panel-header-inline">
+              <h2 class="panel-title">🌐 실시간 멀티플레이어 방 목록</h2>
+              <button id="btn-refresh-rooms" class="btn btn-xs btn-secondary">🔄 새로고침</button>
+            </div>
+
+            <div class="join-code-bar">
+              <input id="input-room-code" type="text" maxlength="6" placeholder="방 코드 직접 입력 (예: ABCD)" />
+              <button id="btn-join-code" class="btn btn-primary">입장</button>
+            </div>
+
+            <div id="room-list" class="room-list">
+              <div class="empty-state">현재 열린 방이 없습니다. 새 방을 만들거나 빠른 대전을 시작하세요!</div>
+            </div>
+
+            <div class="home-rules-box">
+              <h3>📜 원작 솔저타워 대전 핵심 룰</h3>
+              <ul>
+                <li><strong>선클리어 웨이브 합치기:</strong> 한 유저가 현재 웨이브를 먼저 정리하면 즉시 카운트다운이 시작되어 <b>전 플레이어에게 다음 웨이브가 투입</b>됩니다. 못 잡은 유저는 <b>이전 웨이브 + 새 웨이브를 합쳐서</b> 막아야 합니다!</li>
+                <li><strong>정통 공/방 상성 &amp; 방깎:</strong> 일반/관통/공성/마법/혼돈 5속성과 6종 방어구 상성, 그리고 클래식 방어력 공식(<code>1/(1+0.06×방어)</code>, 음수 방깎 증폭)을 정밀하게 구현했습니다.</li>
+                <li><strong>-R 랜덤 &amp; 히든 건설자:</strong> 로비에서 <code>-R</code> 선택(또는 채팅에 <code>-r</code> 입력) 시 시작 골드 <b>+10G</b>와 <b>15% 확률로 히든 건설자 4종</b>이 등장합니다.</li>
+                <li><strong>실시간 관전 &amp; 4배속:</strong> 좌측 순위표에서 어떤 라이벌이든 클릭해 실시간으로 진영을 훔쳐볼 수 있으며, 최대 4배속까지 지원합니다.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== LOBBY SCREEN ==================== -->
+    <section id="screen-lobby" class="screen">
+      <div class="lobby-layout">
+        <header class="lobby-topbar">
+          <div class="lobby-title-group">
+            <button id="btn-leave-lobby" class="btn btn-sm btn-secondary">← 나가기</button>
+            <h2 id="lobby-room-title">솔저타워 대기실</h2>
+            <span id="lobby-room-code" class="code-badge" title="클릭하여 방 코드 복사">CODE</span>
+            <button id="btn-copy-invite" class="btn btn-xs btn-secondary" title="친구가 클릭하면 바로 이 방으로 입장하는 링크 복사">🔗 초대 링크 복사</button>
+          </div>
+          <div class="lobby-topbar-actions">
+            <button id="btn-open-matrix-lobby" class="btn btn-sm btn-secondary">📊 공/방 상성표</button>
+            <button id="btn-start-match" class="btn btn-gold btn-md">⚔️ 게임 시작</button>
+          </div>
+        </header>
+
+        <div class="lobby-body">
+          <!-- Left: Roster + Host Settings + Chat -->
+          <div class="lobby-left">
+            <div class="panel">
+              <div class="panel-header-inline">
+                <h3>👥 참가자 (<span id="lobby-player-count">1</span>/8)</h3>
+                <div id="host-ai-controls" class="inline-controls">
+                  <select id="select-ai-diff" title="AI 난이도">
+                    <option value="easy">AI 초급</option>
+                    <option value="normal" selected>AI 중급</option>
+                    <option value="hard">AI 고수</option>
+                    <option value="pro">AI 극한</option>
+                  </select>
+                  <button id="btn-add-ai" class="btn btn-xs btn-primary">+ AI 추가</button>
+                  <button id="btn-fill-ai" class="btn btn-xs btn-secondary">풀방 채우기</button>
+                </div>
+              </div>
+              <div id="lobby-roster" class="roster-list"></div>
+            </div>
+
+            <div id="host-config-panel" class="panel">
+              <h3>⚙️ 방 규칙 설정 <span id="host-only-note" class="muted-tag"></span></h3>
+              <div class="lobby-config-grid">
+                <div>
+                  <label>총 라운드</label>
+                  <select id="cfg-waves">
+                    <option value="75">75R (원작 풀스케일)</option>
+                    <option value="35">35R (단축)</option>
+                  </select>
+                </div>
+                <div>
+                  <label>난이도</label>
+                  <select id="cfg-difficulty">
+                    <option value="normal">입문 (쉬움)</option>
+                    <option value="classic">원작 솔타 (표준)</option>
+                    <option value="hell">지옥문 (극한)</option>
+                  </select>
+                </div>
+                <div>
+                  <label>라이프</label>
+                  <select id="cfg-lives">
+                    <option value="15">15</option>
+                    <option value="20">20</option>
+                    <option value="30">30</option>
+                  </select>
+                </div>
+                <div>
+                  <label>선클리어 대기</label>
+                  <select id="cfg-delay">
+                    <option value="2">2초 (속공)</option>
+                    <option value="5">5초 (표준)</option>
+                    <option value="8">8초 (여유)</option>
+                  </select>
+                </div>
+                <div style="grid-column: 1 / -1;">
+                  <label>-R 히든 건설자</label>
+                  <select id="cfg-hidden">
+                    <option value="1">허용 (15% 확률)</option>
+                    <option value="0">비허용 (공정 대전)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel chat-panel">
+              <h3>💬 대기실 채팅 <span class="muted-tag">(-r 입력 시 랜덤)</span></h3>
+              <div id="lobby-chat-log" class="chat-log"></div>
+              <form id="lobby-chat-form" class="chat-form">
+                <input id="lobby-chat-input" type="text" maxlength="160" placeholder="메시지 또는 -r 입력..." autocomplete="off" />
+                <button type="submit" class="btn btn-xs btn-primary">전송</button>
+              </form>
+            </div>
+          </div>
+
+          <!-- Right: Builder Picker + Tower Tree Preview -->
+          <div class="lobby-right">
+            <div class="panel builder-picker-panel">
+              <div class="panel-header-inline">
+                <h3>🏗️ 건설자 선택 (일반 12종 + -R 히든 4종)</h3>
+                <button id="btn-pick-random" class="btn btn-sm btn-gold">🎲 -R 랜덤 선택 (히든 15% · +10G)</button>
+              </div>
+              <div id="builder-grid" class="builder-grid"></div>
+            </div>
+
+            <div class="panel builder-preview-panel">
+              <div id="builder-preview-content"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== BATTLE SCREEN ==================== -->
+    <section id="screen-battle" class="screen">
+      <!-- Top Tactical HUD -->
+      <header class="battle-topbar">
+        <div class="wave-cluster">
+          <div class="wave-badge">
+            <span class="wave-label">WAVE</span>
+            <span id="hud-wave-num" class="wave-value">0 / 75</span>
+          </div>
+          <div id="hud-current-wave" class="wave-pill">
+            <span class="pill-title">준비 중...</span>
+          </div>
+          <div id="hud-next-wave" class="wave-pill next-pill">
+            <span class="pill-title">다음: Wave 1</span>
+          </div>
+        </div>
+
+        <div id="hud-alert-banner" class="alert-banner">
+          <span>⚔️ 타워를 배치해 웨이브에 대비하세요!</span>
+        </div>
+
+        <div class="hud-controls">
+          <div id="speed-controls" class="speed-group" title="호스트 배속 조절">
+            <button class="btn-speed active" data-speed="1">1x</button>
+            <button class="btn-speed" data-speed="2">2x</button>
+            <button class="btn-speed" data-speed="3">3x</button>
+            <button class="btn-speed" data-speed="4">4x</button>
+          </div>
+          <button id="btn-skip-prep" class="btn btn-xs btn-gold hidden">⏭️ 바로 시작</button>
+          <button id="btn-reset-cam" class="btn btn-xs btn-secondary" title="3D 시점 초기화 [R]">🎥 시점</button>
+          <button id="btn-pause" class="btn btn-xs btn-secondary" title="일시정지">⏸</button>
+          <button id="btn-open-matrix" class="btn btn-xs btn-secondary" title="공/방 상성표 [Tab]">📊 상성표</button>
+          <button id="btn-open-help" class="btn btn-xs btn-secondary" title="조작법">❓</button>
+          <button id="btn-mute" class="btn btn-xs btn-secondary" title="효과음 켜기/끄기">🔊</button>
+          <button id="btn-leave-battle" class="btn btn-xs btn-danger" title="방 나가기">🚪</button>
+        </div>
+      </header>
+
+      <!-- Main Battle Workspace -->
+      <div class="battle-main">
+        <!-- Left Sidebar: Live Standings + Mini-Maps + Event/Chat Feed -->
+        <aside class="battle-sidebar">
+          <div class="sidebar-header">
+            <span>🏆 실시간 순위 (클릭해 관전)</span>
+            <span id="hud-survivors" class="survivor-count">0/0 생존</span>
+          </div>
+          <div id="standings-list" class="standings-list"></div>
+
+          <div class="battle-chat-box">
+            <div id="battle-feed" class="battle-feed"></div>
+            <form id="battle-chat-form" class="chat-form compact">
+              <input id="battle-chat-input" type="text" maxlength="160" placeholder="채팅 입력 [Enter]..." autocomplete="off" />
+            </form>
+          </div>
+        </aside>
+
+        <!-- Center Stage + Bottom Command Dock -->
+        <div class="battle-center">
+          <!-- Spectator Notice Banner -->
+          <div id="spectator-banner" class="spectator-banner hidden">
+            <span>👁️ 현재 <strong id="spectator-target-name"></strong> 님의 진영을 실시간 관전 중</span>
+            <button id="btn-return-own" class="btn btn-xs btn-gold">🏠 내 진영으로 복귀 [Space]</button>
+          </div>
+
+          <!-- Full 3D WebGL2 Viewport + Synced High-DPI HUD Overlay -->
+          <div class="canvas-stage">
+            <div id="game-viewport" class="game-viewport">
+              <canvas id="hud-overlay" class="hud-overlay"></canvas>
+            </div>
+            <div id="toast-container" class="toast-container"></div>
+          </div>
+
+          <!-- Bottom Tactical Command Dock -->
+          <footer class="command-dock">
+            <!-- Resource & Lumber Shop -->
+            <div class="dock-section dock-eco">
+              <div class="resource-bar">
+                <div class="res-item gold">
+                  <span class="res-icon">💰</span>
+                  <div>
+                    <div id="hud-gold" class="res-val">20</div>
+                    <div id="hud-gold-sub" class="res-sub">환급 80%</div>
+                  </div>
+                </div>
+                <div class="res-item lumber">
+                  <span class="res-icon">🪵</span>
+                  <div>
+                    <div id="hud-lumber" class="res-val">0</div>
+                    <div class="res-sub">나무</div>
+                  </div>
+                </div>
+                <div class="res-item lives">
+                  <span class="res-icon">❤️</span>
+                  <div>
+                    <div id="hud-lives" class="res-val">20</div>
+                    <div id="hud-stacked" class="res-sub">정상</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="lumber-actions">
+                <button class="btn-lumber" data-lumber="attack" title="모든 타워 공격력 +8% (나무 1)">
+                  <span>⚔️ 공업</span><b id="lvl-attack">Lv0</b>
+                </button>
+                <button class="btn-lumber" data-lumber="speed" title="모든 타워 공속 +6% (나무 1)">
+                  <span>⚡ 속업</span><b id="lvl-speed">Lv0</b>
+                </button>
+                <button class="btn-lumber" data-lumber="range" title="모든 타워 사거리 +5%, 최대 Lv5 (나무 1)">
+                  <span>🎯 사거리</span><b id="lvl-range">Lv0/5</b>
+                </button>
+                <button class="btn-lumber" data-lumber="heal" title="라이프 +3 회복 (나무 2)">
+                  <span>💖 회복</span><b id="lvl-heal">0/3</b>
+                </button>
+              </div>
+
+              <button id="btn-summon-bonus" class="btn btn-bonus btn-block" title="황금 고블린 소환 [B]: 처치 시 대량 골드 + 나무 1 (도주해도 라이프 무손실)">
+                💰 보너스 유닛 소환 [B] <span id="bonus-status">W5 해금</span>
+              </button>
+            </div>
+
+            <!-- Tower Build Bar (1..6) -->
+            <div class="dock-section dock-build">
+              <div class="dock-header">
+                <span id="hud-builder-label">🏗️ 건설 타워</span>
+                <span class="muted-tag">단축키 [1~6] · 우클릭 취소</span>
+              </div>
+              <div id="tower-build-bar" class="tower-build-bar"></div>
+            </div>
+
+            <!-- Selected Tower Inspector -->
+            <div class="dock-section dock-inspector">
+              <div id="tower-inspector" class="tower-inspector">
+                <div class="inspector-empty">
+                  <p><strong>타워를 클릭</strong>하면 상세 스탯·강화·판매가 표시됩니다.</p>
+                  <p class="muted">적 유닛을 클릭하면 <b>🎯 점사 타깃</b>으로 지정됩니다.</p>
+                </div>
+              </div>
+            </div>
+          </footer>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== MODALS ==================== -->
+    <!-- WC3 Attack / Armor Matrix Modal -->
+    <div id="modal-matrix" class="modal hidden">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h2>📊 솔저타워 공/방 상성표 &amp; 방어력 공식</h2>
+          <button class="btn btn-xs btn-secondary modal-close">✕</button>
+        </div>
+        <div class="modal-body">
+          <div id="matrix-table-wrap"></div>
+          <div class="formula-notes">
+            <div class="formula-box">
+              <h4>🛡️ 방어력 공식 (방깎이 핵심인 이유!)</h4>
+              <p>• 양수 방어력: <code>피해배율 = 1 / (1 + 0.06 × 방어력)</code> (방어 20 → 45.5% 피해, 방어 50 → 25% 피해)</p>
+              <p>• 음수 방어력(방깎): <code>피해배율 = 2 - 0.94^|방어력|</code> (방어 -10 → <b>146%</b>, 방어 -20 → <b>171%</b> 증폭!)</p>
+            </div>
+            <div class="formula-box">
+              <h4>⚠️ 특수 웨이브 공략</h4>
+              <p>• <b>공중(Air)</b>: 대공 가능 타워만 타격 가능 (공성 포격 등 지상전용 주의)</p>
+              <p>• <b>마법면역(Magic Immune)</b>: 마법 공격 0% — 일반/관통/공성/혼돈 필수!</p>
+              <p>• <b>혼돈(Chaos)</b>: 모든 방어구 100% + 마법면역·회피 무시 (궁극 타워 핵심)</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Help & Hotkeys Modal -->
+    <div id="modal-help" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2>❓ 솔저타워 조작법 &amp; 승리 전략</h2>
+          <button class="btn btn-xs btn-secondary modal-close">✕</button>
+        </div>
+        <div class="modal-body help-body">
+          <h4>⌨️ 단축키</h4>
+          <ul class="hotkey-list">
+            <li><kbd>1</kbd> ~ <kbd>5</kbd> : 기본 타워 건설 선택</li>
+            <li><kbd>6</kbd> : ★ 궁극 타워 건설 선택 (나무 2 필요)</li>
+            <li><kbd>U</kbd> : 선택된 타워 즉시 강화 (T1 → T2 → T3 → 마스터 +1~+6)</li>
+            <li><kbd>S</kbd> : 선택된 타워 판매 (투자 골드 80% 환급)</li>
+            <li><kbd>B</kbd> : 보너스 유닛(황금 고블린) 소환</li>
+            <li><kbd>Space</kbd> : 관전 중 내 진영으로 즉시 복귀</li>
+            <li><kbd>R</kbd> / 휠 / 우클릭 드래그 : 3D 카메라 초기화 · 줌 · 시점 회전</li>
+            <li><kbd>Tab</kbd> : 공/방 상성표 열기 / 닫기</li>
+            <li><kbd>Esc</kbd> / 우클릭 : 건설 취소 또는 선택 해제</li>
+            <li><strong>적 크립 클릭</strong> : 해당 적에게 아군 타워 화력 집중(🎯 점사!)</li>
+          </ul>
+          <h4>🏆 실전 팁</h4>
+          <p>1. <b>황금 테두리 중앙 포켓 섬(5교차로 주변)</b>은 적이 3~4번 지나가는 핵심 명당입니다. 사거리가 짧은 방깎·슬로우·광역·오라 타워를 포켓 안에, 장거리 타워를 외곽 둘레에 배치하세요!</p>
+          <p>2. 초반 선클리어(+16% 보너스 골드)를 노려 상대방에게 웨이브를 겹쳐 보내면 치명적인 압박이 됩니다.</p>
+          <p>3. 10R/20R 보스와 14R 마법면역, 18R 견고 전차부터는 <b>상성 + 방깎 + 슬로우 + 사거리/공속 업글</b> 관리가 필수입니다.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Match End / Victory Modal -->
+    <div id="modal-victory" class="modal hidden">
+      <div class="modal-card modal-lg victory-card">
+        <div class="modal-header">
+          <h2 id="victory-title">🏆 대전 종료!</h2>
+          <button class="btn btn-xs btn-secondary modal-close">관전/닫기</button>
+        </div>
+        <div class="modal-body">
+          <div id="victory-banner" class="victory-banner"></div>
+          <div id="victory-scoreboard"></div>
+          <div class="victory-actions">
+            <button id="btn-rematch" class="btn btn-gold btn-md">🔄 대기실로 돌아가기 (재대결)</button>
+            <button id="btn-victory-home" class="btn btn-secondary btn-md">🏠 메인 화면으로</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/vendor/three.min.js?v=14"></script>
+  <script src="/js/audio.js?v=14"></script>
+  <script src="/js/renderer3d.js?v=14"></script>
+  <script src="/js/ui.js?v=14"></script>
+  <script src="/js/app.js?v=14"></script>
+</body>
+</html>

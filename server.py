@@ -1,0 +1,899 @@
+#!/usr/bin/env python3
+"""Zero-dependency Async HTTP + RFC 6455 WebSocket Multiplayer Server for Soldier Tower.
+
+Run:
+    python3 server.py --host 0.0.0.0 --port 8765
+Open in browser:
+    http://localhost:8765
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import hashlib
+import json
+import mimetypes
+import os
+import random
+import secrets
+import string
+import struct
+import time
+from pathlib import Path
+from typing import Any
+
+from game.builders import REGULAR_BUILDERS, serialize_all_builders
+from game.constants import (
+    ARMOR_LABELS_KO,
+    ARMOR_TYPES,
+    ATTACK_LABELS_KO,
+    ATTACK_TYPES,
+    CROSSROAD_TILES,
+    DAMAGE_MATRIX,
+    DIFFICULTY_MODS,
+    GRID_COLS,
+    GRID_ROWS,
+    LUMBER_UPGRADES,
+    MAX_PLAYERS,
+    PATH_WAYPOINTS_PX,
+    PATH_WAYPOINTS_TILES,
+    SIM_DT,
+    TILE_SIZE,
+    VOID_TILES,
+)
+from game.engine import GameConfig, SoldierTDEngine
+from game.waves import WAVES
+
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
+AI_NAMES = [
+    "서리군주[AI]",
+    "달빛암살[AI]",
+    "비전현자[AI]",
+    "폭풍족장[AI]",
+    "어둠궁수[AI]",
+    "성기사단[AI]",
+    "숲의현자[AI]",
+    "별빛여제[AI]",
+    "망령대사[AI]",
+    "전쟁노래[AI]",
+    "태양군주[AI]",
+    "심해여왕[AI]",
+]
+
+AI_PERSONALITIES = ("rush", "eco", "utility", "balanced")
+
+
+# =============================================================================
+# RFC 6455 WebSocket Connection Wrapper (Pure Python stdlib asyncio)
+# =============================================================================
+class WSClient:
+    def __init__(self, client_id: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        self.id = client_id
+        self.reader = reader
+        self.writer = writer
+        self.closed = False
+        self.name = f"Commander_{client_id[-4:]}"
+        self.room_id: str | None = None
+        self.view_player_id: str | None = None
+        self._send_lock = asyncio.Lock()
+
+    async def send_json(self, payload: dict[str, Any]) -> None:
+        if self.closed:
+            return
+        try:
+            raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            await self.send_frame(0x1, raw)
+        except Exception:
+            self.closed = True
+
+    async def send_frame(self, opcode: int, payload: bytes) -> None:
+        if self.closed:
+            return
+        header = bytearray()
+        header.append(0x80 | (opcode & 0x0F))
+        length = len(payload)
+        if length < 126:
+            header.append(length)
+        elif length < 65536:
+            header.append(126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(127)
+            header.extend(struct.pack("!Q", length))
+        async with self._send_lock:
+            if self.closed:
+                return
+            try:
+                self.writer.write(bytes(header) + payload)
+                await self.writer.drain()
+            except Exception:
+                self.closed = True
+
+    async def read_text_message(self) -> str | None:
+        """Read one complete RFC 6455 text message, handling Ping/Pong & fragmentation."""
+        fragments: list[bytes] = []
+        while not self.closed:
+            try:
+                head = await self.reader.readexactly(2)
+            except (asyncio.IncompleteReadError, ConnectionError, OSError):
+                self.closed = True
+                return None
+
+            b1, b2 = head[0], head[1]
+            fin = (b1 & 0x80) != 0
+            opcode = b1 & 0x0F
+            masked = (b2 & 0x80) != 0
+            length = b2 & 0x7F
+
+            try:
+                if length == 126:
+                    length = struct.unpack("!H", await self.reader.readexactly(2))[0]
+                elif length == 127:
+                    length = struct.unpack("!Q", await self.reader.readexactly(8))[0]
+
+                # Guard against abusive frame sizes (> 1MB)
+                if length > 1_048_576:
+                    await self.close()
+                    return None
+
+                mask_key = await self.reader.readexactly(4) if masked else b""
+                data = await self.reader.readexactly(length) if length > 0 else b""
+            except (asyncio.IncompleteReadError, ConnectionError, OSError):
+                self.closed = True
+                return None
+
+            if masked and data:
+                data = bytes(b ^ mask_key[i & 3] for i, b in enumerate(data))
+
+            if opcode == 0x8:  # Close
+                await self.close()
+                return None
+            if opcode == 0x9:  # Ping -> reply Pong
+                await self.send_frame(0xA, data)
+                continue
+            if opcode == 0xA:  # Pong
+                continue
+
+            if opcode in (0x1, 0x0):
+                fragments.append(data)
+                if fin:
+                    try:
+                        return b"".join(fragments).decode("utf-8")
+                    except UnicodeDecodeError:
+                        return None
+            elif opcode == 0x2:
+                # Ignore unexpected binary frames cleanly
+                fragments.clear()
+        return None
+
+    async def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.writer.write(b"\x88\x00")
+            await self.writer.drain()
+        except Exception:
+            pass
+        try:
+            self.writer.close()
+            await self.writer.wait_closed()
+        except Exception:
+            pass
+
+
+# =============================================================================
+# Multiplayer Game Room
+# =============================================================================
+class GameRoom:
+    def __init__(self, room_id: str, title: str, host_id: str, config: GameConfig | None = None):
+        self.id = room_id
+        self.title = title[:28] or f"솔저타워 #{room_id}"
+        self.host_id = host_id
+        self.engine = SoldierTDEngine(config=config or GameConfig())
+        self.clients: dict[str, WSClient] = {}
+        self.spectators: set[str] = set()
+        self.chat_log: list[dict] = []
+        self.ai_seq: int = 1
+        self.created_at = time.time()
+        self._sim_task: asyncio.Task | None = None
+
+    def summary(self) -> dict:
+        human_count = sum(1 for p in self.engine.players.values() if not p.is_ai)
+        ai_count = sum(1 for p in self.engine.players.values() if p.is_ai)
+        return {
+            "id": self.id,
+            "title": self.title,
+            "status": self.engine.status,
+            "players": len(self.engine.players),
+            "humans": human_count,
+            "ais": ai_count,
+            "max_players": MAX_PLAYERS,
+            "wave": self.engine.global_wave,
+            "max_waves": self.engine.config.max_waves,
+            "trigger_delay": self.engine.config.trigger_delay,
+            "starting_lives": self.engine.config.starting_lives,
+            "difficulty": self.engine.config.difficulty,
+        }
+
+    def lobby_payload(self) -> dict:
+        return {
+            "type": "lobby_state",
+            "room": self.summary(),
+            "host_id": self.host_id,
+            "config": self.engine.config.to_dict(),
+            "players": self.engine.get_standings(),
+            "chat": self.chat_log[-35:],
+        }
+
+    def add_chat(self, sender: str, text: str, color: str = "#e2e8f0", system: bool = False) -> dict:
+        entry = {
+            "sender": sender,
+            "text": text[:200],
+            "color": color,
+            "system": system,
+            "ts": round(time.time(), 1),
+        }
+        self.chat_log.append(entry)
+        if len(self.chat_log) > 80:
+            self.chat_log = self.chat_log[-80:]
+        return entry
+
+    async def broadcast_json(self, payload: dict) -> None:
+        dead = []
+        for cid, client in list(self.clients.items()):
+            if client.closed:
+                dead.append(cid)
+                continue
+            await client.send_json(payload)
+        for cid in dead:
+            self.clients.pop(cid, None)
+
+    async def broadcast_lobby(self) -> None:
+        await self.broadcast_json(self.lobby_payload())
+
+    def start_loop(self) -> None:
+        if self._sim_task and not self._sim_task.done():
+            return
+        self._sim_task = asyncio.create_task(self._run_loop())
+
+    def stop_loop(self) -> None:
+        if self._sim_task and not self._sim_task.done():
+            self._sim_task.cancel()
+        self._sim_task = None
+
+    async def _run_loop(self) -> None:
+        """Authoritative 20Hz simulation loop with 10Hz state broadcast."""
+        sim_accum = 0.0
+        broadcast_counter = 0
+        last_time = time.monotonic()
+
+        try:
+            while self.clients and self.engine.status == "playing":
+                now = time.monotonic()
+                elapsed = min(0.15, now - last_time)
+                last_time = now
+
+                if not self.engine.paused:
+                    sim_accum += elapsed * self.engine.speed
+                    steps = 0
+                    # Cap substeps per real tick to prevent spiral of death
+                    while sim_accum >= SIM_DT and steps < 10:
+                        self.engine.step(SIM_DT)
+                        sim_accum -= SIM_DT
+                        steps += 1
+                        if self.engine.status != "playing":
+                            break
+
+                broadcast_counter += 1
+                if broadcast_counter >= 2 or self.engine.status != "playing":
+                    broadcast_counter = 0
+                    await self.broadcast_game_state()
+
+                await asyncio.sleep(0.05)
+
+            # Ensure final finished state is delivered cleanly
+            if self.clients and self.engine.status == "finished":
+                await self.broadcast_game_state()
+        except asyncio.CancelledError:
+            pass
+
+    async def broadcast_game_state(self) -> None:
+        if not self.clients:
+            self.engine.flush_fx()
+            return
+
+        # Pick a valid fallback lane if a spectator's watched player left
+        fallback_pid = self.engine.player_order[0] if self.engine.player_order else None
+
+        for cid, client in list(self.clients.items()):
+            if client.closed:
+                continue
+            view_pid = client.view_player_id
+            if not view_pid or view_pid not in self.engine.players:
+                view_pid = cid if cid in self.engine.players else fallback_pid
+                client.view_player_id = view_pid
+            if not view_pid:
+                continue
+            self_pid = cid if cid in self.engine.players else None
+            snap = self.engine.serialize_snapshot(view_pid, self_player_id=self_pid)
+            snap["room_id"] = self.id
+            snap["host_id"] = self.host_id
+            snap["view_player_id"] = view_pid
+            await client.send_json(snap)
+
+        self.engine.flush_fx()
+
+
+# =============================================================================
+# Main Multiplayer Server
+# =============================================================================
+class SoldierTowerServer:
+    def __init__(self, host: str = "0.0.0.0", port: int = 8765):
+        self.host = host
+        self.port = port
+        self.clients: dict[str, WSClient] = {}
+        self.rooms: dict[str, GameRoom] = {}
+        self._catalog_cache = self._build_catalog()
+
+    def _build_catalog(self) -> dict:
+        return {
+            "grid": {
+                "cols": GRID_COLS,
+                "rows": GRID_ROWS,
+                "tile_size": TILE_SIZE,
+                "waypoints_tiles": PATH_WAYPOINTS_TILES,
+                "waypoints_px": PATH_WAYPOINTS_PX,
+                "crossroads": [list(pt) for pt in sorted(CROSSROAD_TILES)],
+                "void_tiles": [list(pt) for pt in sorted(VOID_TILES)],
+            },
+            "difficulties": DIFFICULTY_MODS,
+            "attack_types": list(ATTACK_TYPES),
+            "armor_types": list(ARMOR_TYPES),
+            "attack_labels": ATTACK_LABELS_KO,
+            "armor_labels": ARMOR_LABELS_KO,
+            "damage_matrix": DAMAGE_MATRIX,
+            "lumber_upgrades": LUMBER_UPGRADES,
+            "builders": serialize_all_builders(include_hidden=True),
+            "waves_preview": [w.to_dict() for w in WAVES],
+        }
+
+    def list_rooms_summary(self) -> list[dict]:
+        return [r.summary() for r in sorted(self.rooms.values(), key=lambda x: x.created_at, reverse=True)]
+
+    async def broadcast_room_list(self) -> None:
+        payload = {"type": "room_list", "rooms": self.list_rooms_summary()}
+        for client in list(self.clients.values()):
+            if not client.closed and client.room_id is None:
+                await client.send_json(payload)
+
+    def _gen_room_code(self) -> str:
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        for _ in range(100):
+            code = "".join(secrets.choice(alphabet) for _ in range(4))
+            if code not in self.rooms:
+                return code
+        return secrets.token_hex(3).upper()
+
+    # =========================================================================
+    # Raw TCP Connection Dispatch: HTTP Static / API vs RFC 6455 WebSocket
+    # =========================================================================
+    async def handle_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10.0)
+        except Exception:
+            writer.close()
+            return
+
+        try:
+            head_text = raw_head.decode("iso-8859-1")
+            lines = head_text.split("\r\n")
+            req_line = lines[0].split(" ")
+            if len(req_line) < 2:
+                writer.close()
+                return
+            method, target = req_line[0].upper(), req_line[1]
+            path = target.split("?", 1)[0]
+
+            headers: dict[str, str] = {}
+            for line in lines[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+        except Exception:
+            writer.close()
+            return
+
+        # WebSocket Upgrade check
+        if headers.get("upgrade", "").lower() == "websocket" and path.startswith("/ws"):
+            ws_key = headers.get("sec-websocket-key", "")
+            if not ws_key:
+                await self._send_http(writer, 400, "Bad Request", b"Missing Sec-WebSocket-Key")
+                return
+            accept = base64.b64encode(hashlib.sha1((ws_key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+            resp = (
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            ).encode("ascii")
+            writer.write(resp)
+            await writer.drain()
+            await self._handle_ws_session(reader, writer)
+            return
+
+        # Standard HTTP static / API handling
+        if method not in ("GET", "HEAD"):
+            await self._send_http(writer, 405, "Method Not Allowed", b"Method Not Allowed")
+            return
+
+        if path == "/api/health":
+            body = json.dumps({"ok": True, "rooms": len(self.rooms), "clients": len(self.clients)}).encode("utf-8")
+            await self._send_http(writer, 200, "OK", body, "application/json; charset=utf-8", head_only=(method == "HEAD"))
+            return
+
+        if path == "/api/catalog":
+            body = json.dumps(self._catalog_cache, ensure_ascii=False).encode("utf-8")
+            await self._send_http(writer, 200, "OK", body, "application/json; charset=utf-8", head_only=(method == "HEAD"))
+            return
+
+        # Serve static assets from web/
+        rel = "index.html" if path in ("", "/") else path.lstrip("/")
+        try:
+            file_path = (WEB_DIR / rel).resolve()
+            if not str(file_path).startswith(str(WEB_DIR.resolve())) or not file_path.is_file():
+                await self._send_http(writer, 404, "Not Found", b"Not Found")
+                return
+            content = file_path.read_bytes()
+            ctype, _ = mimetypes.guess_type(str(file_path))
+            if not ctype:
+                ctype = "application/octet-stream"
+            if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+                ctype += "; charset=utf-8"
+            cache_hdr = (
+                "public, max-age=86400, immutable"
+                if path.startswith("/assets/") or path.startswith("/vendor/")
+                else "no-cache"
+            )
+            await self._send_http(
+                writer, 200, "OK", content, ctype, head_only=(method == "HEAD"), cache_control=cache_hdr
+            )
+        except Exception:
+            await self._send_http(writer, 500, "Internal Server Error", b"Server Error")
+
+    async def _send_http(
+        self,
+        writer: asyncio.StreamWriter,
+        code: int,
+        reason: str,
+        body: bytes,
+        content_type: str = "text/plain; charset=utf-8",
+        head_only: bool = False,
+        cache_control: str = "no-cache",
+    ) -> None:
+        header = (
+            f"HTTP/1.1 {code} {reason}\r\n"
+            f"Content-Type: {content_type}\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            f"Cache-Control: {cache_control}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        try:
+            writer.write(header if head_only else header + body)
+            await writer.drain()
+        except Exception:
+            pass
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    # =========================================================================
+    # WebSocket Session & Message Router
+    # =========================================================================
+    async def _handle_ws_session(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        client_id = "u_" + secrets.token_hex(4)
+        client = WSClient(client_id, reader, writer)
+        self.clients[client_id] = client
+
+        await client.send_json({
+            "type": "welcome",
+            "client_id": client_id,
+            "catalog": self._catalog_cache,
+            "rooms": self.list_rooms_summary(),
+        })
+
+        async def _ws_keepalive() -> None:
+            """Send RFC 6455 Ping every 25s so cloud proxies (Render/Cloudflare) never drop idle lobbies."""
+            try:
+                while not client.closed:
+                    await asyncio.sleep(25.0)
+                    if not client.closed:
+                        await client.send_frame(0x9, b"hb")
+            except asyncio.CancelledError:
+                pass
+
+        keepalive_task = asyncio.create_task(_ws_keepalive())
+        try:
+            while not client.closed:
+                text = await client.read_text_message()
+                if text is None:
+                    break
+                try:
+                    msg = json.loads(text)
+                    if isinstance(msg, dict):
+                        await self._dispatch_message(client, msg)
+                except json.JSONDecodeError:
+                    await client.send_json({"type": "error", "message": "잘못된 JSON 요청입니다."})
+        finally:
+            keepalive_task.cancel()
+            await self._on_disconnect(client)
+
+    async def _on_disconnect(self, client: WSClient) -> None:
+        self.clients.pop(client.id, None)
+        if client.room_id:
+            await self._leave_room(client)
+        await client.close()
+
+    async def _dispatch_message(self, client: WSClient, msg: dict[str, Any]) -> None:
+        action = msg.get("type", "")
+
+        if action == "ping":
+            await client.send_json({"type": "pong", "t": msg.get("t", 0)})
+            return
+
+        if action == "set_name":
+            name = str(msg.get("name", "")).strip()[:18]
+            if name:
+                client.name = name
+                room = self.rooms.get(client.room_id or "")
+                if room and client.id in room.engine.players:
+                    room.engine.players[client.id].name = name
+                    if room.engine.status == "lobby":
+                        await room.broadcast_lobby()
+            return
+
+        if action == "list_rooms":
+            await client.send_json({"type": "room_list", "rooms": self.list_rooms_summary()})
+            return
+
+        if action == "create_room":
+            if client.room_id:
+                await self._leave_room(client)
+            name = str(msg.get("name", "")).strip()[:18]
+            if name:
+                client.name = name
+            title = str(msg.get("title", "")).strip()[:28] or f"{client.name}의 솔저타워"
+            diff = str(msg.get("difficulty", "classic"))
+            if diff not in DIFFICULTY_MODS:
+                diff = "classic"
+            cfg = GameConfig(
+                max_waves=75 if int(msg.get("max_waves", 75)) >= 50 else 35,
+                starting_lives=max(5, min(50, int(msg.get("starting_lives", 20)))),
+                trigger_delay=float(msg.get("trigger_delay", 5.0)),
+                allow_hidden=bool(msg.get("allow_hidden", True)),
+                difficulty=diff,
+            )
+            code = self._gen_room_code()
+            room = GameRoom(code, title, host_id=client.id, config=cfg)
+            self.rooms[code] = room
+            room.clients[client.id] = client
+            client.room_id = code
+            client.view_player_id = client.id
+            room.engine.add_player(client.id, client.name, is_ai=False, builder_id="soldier")
+            room.add_chat("시스템", f"방 [{code}]이 생성되었습니다. '-r' 입력 시 랜덤(+히든 15%) 건설자 선택!", "#facc15", system=True)
+            await client.send_json({"type": "joined_room", "room_id": code, "role": "player"})
+            await room.broadcast_lobby()
+            await self.broadcast_room_list()
+            return
+
+        if action == "join_room":
+            code = str(msg.get("room_id", "")).strip().upper()
+            room = self.rooms.get(code)
+            if not room:
+                await client.send_json({"type": "error", "message": f"방 [{code}]을 찾을 수 없습니다."})
+                return
+            if client.room_id:
+                await self._leave_room(client)
+            name = str(msg.get("name", "")).strip()[:18]
+            if name:
+                client.name = name
+
+            room.clients[client.id] = client
+            client.room_id = code
+
+            if room.engine.status == "lobby" and len(room.engine.players) < MAX_PLAYERS:
+                room.engine.add_player(client.id, client.name, is_ai=False, builder_id="soldier")
+                client.view_player_id = client.id
+                room.add_chat("시스템", f"{client.name} 님이 입장했습니다.", "#38bdf8", system=True)
+                await client.send_json({"type": "joined_room", "room_id": code, "role": "player"})
+                await room.broadcast_lobby()
+            else:
+                # Join as live spectator!
+                room.spectators.add(client.id)
+                client.view_player_id = room.engine.player_order[0] if room.engine.player_order else None
+                room.add_chat("시스템", f"👁️ {client.name} 님이 관전자로 입장했습니다.", "#94a3b8", system=True)
+                await client.send_json({"type": "joined_room", "room_id": code, "role": "spectator"})
+                if room.engine.status == "lobby":
+                    await room.broadcast_lobby()
+                else:
+                    await room.broadcast_game_state()
+            await self.broadcast_room_list()
+            return
+
+        if action == "leave_room":
+            await self._leave_room(client)
+            await client.send_json({"type": "left_room", "rooms": self.list_rooms_summary()})
+            return
+
+        # All remaining actions require being in a room
+        room = self.rooms.get(client.room_id or "")
+        if not room:
+            await client.send_json({"type": "error", "message": "먼저 방에 입장해 주세요."})
+            return
+
+        await self._handle_room_action(client, room, action, msg)
+
+    async def _leave_room(self, client: WSClient) -> None:
+        code = client.room_id
+        if not code:
+            return
+        client.room_id = None
+        client.view_player_id = None
+        room = self.rooms.get(code)
+        if not room:
+            return
+
+        room.clients.pop(client.id, None)
+        room.spectators.discard(client.id)
+
+        if room.engine.status == "lobby":
+            room.engine.remove_player(client.id)
+        else:
+            # During an active game, mark disconnected player eliminated if alive so game continues cleanly
+            p = room.engine.players.get(client.id)
+            if p and p.alive and not p.is_ai:
+                p.alive = False
+                p.lives = 0
+                p.eliminated_wave = room.engine.global_wave
+                p.eliminated_at = room.engine.game_time
+                p.creeps.clear()
+                p.spawners.clear()
+                room.engine._push_global_event("eliminated", f"🚪 {p.name} 님이 퇴장하여 탈락 처리되었습니다.")
+
+        # Reassign host if needed
+        if room.host_id == client.id:
+            human_ids = [cid for cid in room.clients if cid in room.engine.players]
+            if human_ids:
+                room.host_id = human_ids[0]
+            elif room.clients:
+                room.host_id = next(iter(room.clients))
+
+        if not room.clients:
+            room.stop_loop()
+            self.rooms.pop(code, None)
+        else:
+            room.add_chat("시스템", f"{client.name} 님이 퇴장했습니다.", "#94a3b8", system=True)
+            if room.engine.status == "lobby":
+                await room.broadcast_lobby()
+            else:
+                await room.broadcast_game_state()
+
+        await self.broadcast_room_list()
+
+    async def _handle_room_action(self, client: WSClient, room: GameRoom, action: str, msg: dict) -> None:
+        eng = room.engine
+        is_host = (client.id == room.host_id)
+
+        # Chat (with classic WC3 -r / -random command!)
+        if action == "chat":
+            text = str(msg.get("text", "")).strip()[:200]
+            if not text:
+                return
+            low = text.lower()
+            if eng.status == "lobby" and low in ("-r", "-random", "/r", "/random") and client.id in eng.players:
+                eng.select_builder(client.id, "random")
+                entry = room.add_chat("시스템", f"🎲 {client.name} 님이 -R 랜덤 건설자를 선택했습니다! (히든 15% + 시작 +10G)", "#facc15", system=True)
+                await room.broadcast_json({"type": "chat", "entry": entry})
+                await room.broadcast_lobby()
+                return
+            p = eng.players.get(client.id)
+            color = p.color if p else "#cbd5e1"
+            entry = room.add_chat(client.name, text, color=color, system=False)
+            await room.broadcast_json({"type": "chat", "entry": entry})
+            return
+
+        # Lobby Actions
+        if action == "select_builder":
+            res = eng.select_builder(client.id, str(msg.get("builder_id", "soldier")))
+            if not res["ok"]:
+                await client.send_json({"type": "toast", "level": "error", "message": res["error"]})
+            else:
+                await room.broadcast_lobby()
+            return
+
+        if action == "update_config" and is_host and eng.status == "lobby":
+            if "max_waves" in msg:
+                eng.config.max_waves = 75 if int(msg["max_waves"]) >= 50 else 35
+            if "starting_lives" in msg:
+                lives = max(5, min(50, int(msg["starting_lives"])))
+                eng.config.starting_lives = lives
+                for p in eng.players.values():
+                    p.lives = lives
+                    p.max_lives = lives
+            if "trigger_delay" in msg:
+                d = float(msg["trigger_delay"])
+                if d in (2.0, 3.0, 5.0, 8.0):
+                    eng.config.trigger_delay = d
+            if "allow_hidden" in msg:
+                eng.config.allow_hidden = bool(msg["allow_hidden"])
+            if "difficulty" in msg and str(msg["difficulty"]) in DIFFICULTY_MODS:
+                eng.config.difficulty = str(msg["difficulty"])
+            await room.broadcast_lobby()
+            await self.broadcast_room_list()
+            return
+
+        if action == "add_ai" and is_host and eng.status == "lobby":
+            count = max(1, min(MAX_PLAYERS - len(eng.players), int(msg.get("count", 1))))
+            diff = str(msg.get("difficulty", "normal"))
+            if diff not in ("easy", "normal", "hard", "pro"):
+                diff = "normal"
+            b_req = str(msg.get("builder_id", "random"))
+            used_names = {p.name for p in eng.players.values()}
+            for _ in range(count):
+                if len(eng.players) >= MAX_PLAYERS:
+                    break
+                ai_id = f"ai_{room.ai_seq}"
+                room.ai_seq += 1
+                avail = [n for n in AI_NAMES if n not in used_names]
+                ai_name = random.choice(avail) if avail else f"봇#{room.ai_seq}[AI]"
+                used_names.add(ai_name)
+                pers = random.choice(AI_PERSONALITIES)
+                b_pick = b_req
+                if b_pick not in ("random",) and b_pick not in {b.id for b in REGULAR_BUILDERS}:
+                    b_pick = "random"
+                p = eng.add_player(
+                    ai_id,
+                    ai_name,
+                    is_ai=True,
+                    ai_difficulty=diff,
+                    ai_personality=pers,
+                    builder_id=b_pick,
+                )
+                if b_pick == "random":
+                    p.picked_random = True
+            await room.broadcast_lobby()
+            await self.broadcast_room_list()
+            return
+
+        if action == "remove_ai" and is_host and eng.status == "lobby":
+            target_id = str(msg.get("player_id", ""))
+            p = eng.players.get(target_id)
+            if p and p.is_ai:
+                eng.remove_player(target_id)
+                await room.broadcast_lobby()
+                await self.broadcast_room_list()
+            return
+
+        if action == "start_game" and is_host and eng.status == "lobby":
+            res = eng.start_match()
+            if not res["ok"]:
+                await client.send_json({"type": "toast", "level": "error", "message": res["error"]})
+                return
+            for cid, cl in room.clients.items():
+                cl.view_player_id = cid if cid in eng.players else (eng.player_order[0] if eng.player_order else None)
+            await room.broadcast_game_state()
+            room.start_loop()
+            await self.broadcast_room_list()
+            return
+
+        if action == "rematch" and is_host and eng.status == "finished":
+            room.stop_loop()
+            eng.status = "lobby"
+            eng.global_wave = 0
+            for p in eng.players.values():
+                p.alive = True
+                p.lives = eng.config.starting_lives
+                p.max_lives = eng.config.starting_lives
+                p.towers.clear()
+                p.creeps.clear()
+                p.spawners.clear()
+                if p.picked_random:
+                    p.builder_id = "random"
+            room.add_chat("시스템", "🔄 로비로 돌아왔습니다. 건설자를 고르고 다시 시작하세요!", "#38bdf8", system=True)
+            await room.broadcast_lobby()
+            await self.broadcast_room_list()
+            return
+
+        # In-Game View & Speed Controls
+        if action == "set_view_lane":
+            target_pid = str(msg.get("player_id", ""))
+            if target_pid in eng.players:
+                client.view_player_id = target_pid
+                if eng.status != "lobby":
+                    snap = eng.serialize_snapshot(target_pid, self_player_id=client.id if client.id in eng.players else None)
+                    snap["room_id"] = room.id
+                    snap["host_id"] = room.host_id
+                    snap["view_player_id"] = target_pid
+                    await client.send_json(snap)
+            return
+
+        if action == "set_speed" and is_host and eng.status == "playing":
+            try:
+                spd = float(msg.get("speed", 1.0))
+                eng.set_speed(spd)
+            except (TypeError, ValueError):
+                pass
+            return
+
+        if action == "toggle_pause" and is_host and eng.status == "playing":
+            eng.paused = not eng.paused
+            await room.broadcast_game_state()
+            return
+
+        if action == "skip_prep" and is_host and eng.status == "playing":
+            eng.skip_prep()
+            return
+
+        # In-Game Player Combat Actions
+        if eng.status != "playing" or client.id not in eng.players:
+            return
+
+        res: dict | None = None
+        if action == "build_tower":
+            res = eng.build_tower(
+                client.id,
+                str(msg.get("tower_id", "")),
+                int(msg.get("col", -1)),
+                int(msg.get("row", -1)),
+            )
+        elif action == "upgrade_tower":
+            res = eng.upgrade_tower(client.id, int(msg.get("tower_id", -1)))
+        elif action == "sell_tower":
+            res = eng.sell_tower(client.id, int(msg.get("tower_id", -1)))
+        elif action == "set_target_mode":
+            res = eng.set_tower_target_mode(client.id, int(msg.get("tower_id", -1)), str(msg.get("mode", "first")))
+        elif action == "set_focus":
+            cid_raw = msg.get("creep_id")
+            res = eng.set_focus_creep(client.id, int(cid_raw) if cid_raw is not None else None)
+        elif action == "buy_lumber_upgrade":
+            res = eng.buy_lumber_upgrade(client.id, str(msg.get("key", "")))
+        elif action == "summon_bonus":
+            res = eng.summon_bonus_unit(client.id)
+
+        if res is not None:
+            if not res.get("ok"):
+                await client.send_json({"type": "toast", "level": "error", "message": res.get("error", "실행 실패")})
+            else:
+                await client.send_json({"type": "action_ok", "action": action, **res})
+
+    async def start(self) -> asyncio.AbstractServer:
+        srv = await asyncio.start_server(self.handle_connection, self.host, self.port)
+        return srv
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description="Soldier Tower Multiplayer Server (Warcraft III Edition)")
+    parser.add_argument("--host", default=os.environ.get("HOST", "0.0.0.0"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
+    args = parser.parse_args()
+
+    server = SoldierTowerServer(host=args.host, port=args.port)
+    tcp_server = await server.start()
+    addrs = ", ".join(str(sock.getsockname()) for sock in tcp_server.sockets or [])
+    print(f"⚔️  Soldier Tower Multiplayer Server running on http://localhost:{args.port} (bound: {addrs})", flush=True)
+    async with tcp_server:
+        await tcp_server.serve_forever()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\nServer stopped.")
