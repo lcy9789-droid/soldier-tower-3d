@@ -307,6 +307,9 @@ class GameRoom:
             self.engine.flush_fx()
             return
 
+        # Precompute unified all-player lanes once per broadcast tick!
+        lanes_cache = self.engine.serialize_all_lanes_cache()
+
         # Pick a valid fallback lane if a spectator's watched player left
         fallback_pid = self.engine.player_order[0] if self.engine.player_order else None
 
@@ -320,7 +323,7 @@ class GameRoom:
             if not view_pid:
                 continue
             self_pid = cid if cid in self.engine.players else None
-            snap = self.engine.serialize_snapshot(view_pid, self_player_id=self_pid)
+            snap = self.engine.serialize_snapshot(view_pid, self_player_id=self_pid, lanes_cache=lanes_cache)
             snap["room_id"] = self.id
             snap["host_id"] = self.host_id
             snap["view_player_id"] = view_pid

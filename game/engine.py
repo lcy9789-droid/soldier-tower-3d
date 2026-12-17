@@ -1549,7 +1549,7 @@ class SoldierTDEngine:
             })
         return out
 
-    def serialize_player_lane(self, player_id: str) -> dict | None:
+    def serialize_player_lane(self, player_id: str, include_builder: bool = True, max_fx: int = 48) -> dict | None:
         p = self.players.get(player_id)
         if not p:
             return None
@@ -1557,6 +1557,7 @@ class SoldierTDEngine:
         tr = p.builder.trait
         g_dmg = p.global_dmg_mult(self.global_wave)
         g_spd = p.global_spd_mult()
+        g_rng = p.global_range_mult()
 
         towers_data = []
         for t in p.towers:
@@ -1564,24 +1565,24 @@ class SoldierTDEngine:
             if not bp:
                 continue
             st = bp.stats_at(t.tier, t.mastery, tr)
-            up = bp.upgrade_cost(t.tier, t.mastery, tr)
             soul_bonus = min(0.45, (t.kills // 10) * tr.soul_stack_per_10kills) if tr.soul_stack_per_10kills > 0 else 0.0
             total_dmg_bonus = t.aura_dmg_bonus + t.trait_dmg_bonus + soul_bonus
             next_st = None
-            g_rng = p.global_range_mult()
-            if up is not None:
-                nt = t.tier + 1 if t.tier < 3 else 3
-                nm = 0 if t.tier < 3 else t.mastery + 1
-                nst = bp.stats_at(nt, nm, tr)
-                next_st = {
-                    "name": nst["name"],
-                    "damage": round(nst["damage"] * (1.0 + total_dmg_bonus) * g_dmg, 1),
-                    "attack_speed": round(nst["attack_speed"] * (1.0 + t.aura_spd_bonus) * g_spd, 2),
-                    "range": round(nst["range"] * g_rng, 1),
-                    "gold_cost": up[0],
-                    "lumber_cost": up[1],
-                    "ability": nst["ability"].to_dict(),
-                }
+            if include_builder:
+                up = bp.upgrade_cost(t.tier, t.mastery, tr)
+                if up is not None:
+                    nt = t.tier + 1 if t.tier < 3 else 3
+                    nm = 0 if t.tier < 3 else t.mastery + 1
+                    nst = bp.stats_at(nt, nm, tr)
+                    next_st = {
+                        "name": nst["name"],
+                        "damage": round(nst["damage"] * (1.0 + total_dmg_bonus) * g_dmg, 1),
+                        "attack_speed": round(nst["attack_speed"] * (1.0 + t.aura_spd_bonus) * g_spd, 2),
+                        "range": round(nst["range"] * g_rng, 1),
+                        "gold_cost": up[0],
+                        "lumber_cost": up[1],
+                        "ability": nst["ability"].to_dict(),
+                    }
             towers_data.append({
                 "id": t.id,
                 "bp_id": t.blueprint_id,
@@ -1642,11 +1643,13 @@ class SoldierTDEngine:
             if c.alive
         ]
 
-        return {
+        fx_slice = list(p.fx_events[-max_fx:]) if max_fx > 0 else []
+        out = {
             "player_id": p.id,
+            "slot_idx": p.slot_idx,
             "name": p.name,
             "color": p.color,
-            "builder": p.builder.to_dict(),
+            "builder_id": p.builder_id,
             "alive": p.alive,
             "lives": p.lives,
             "max_lives": p.max_lives,
@@ -1661,8 +1664,27 @@ class SoldierTDEngine:
             "active_waves": sorted(p.active_wave_numbers()),
             "towers": towers_data,
             "creeps": creeps_data,
-            "fx": list(p.fx_events),
+            "fx": fx_slice,
         }
+        if include_builder:
+            out["builder"] = p.builder.to_dict()
+        return out
+
+    def serialize_all_lanes_cache(self) -> tuple[dict[str, dict], dict[str, dict]]:
+        """Precompute compact & full lane snapshots once per broadcast tick."""
+        compact_by_pid: dict[str, dict] = {}
+        full_by_pid: dict[str, dict] = {}
+        fx_cap = 16 if len(self.player_order) >= 5 else 26
+        for pid in self.player_order:
+            lane_c = self.serialize_player_lane(pid, include_builder=False, max_fx=fx_cap)
+            if lane_c is not None:
+                compact_by_pid[pid] = lane_c
+            p = self.players.get(pid)
+            if p and not p.is_ai:
+                lane_f = self.serialize_player_lane(pid, include_builder=True, max_fx=48)
+                if lane_f is not None:
+                    full_by_pid[pid] = lane_f
+        return compact_by_pid, full_by_pid
 
     def flush_fx(self) -> list[dict]:
         """Flush transient global events & per-player FX queues after a broadcast cycle."""
@@ -1672,7 +1694,12 @@ class SoldierTDEngine:
             p.fx_events.clear()
         return evs
 
-    def serialize_snapshot(self, view_player_id: str, self_player_id: str | None = None) -> dict:
+    def serialize_snapshot(
+        self,
+        view_player_id: str,
+        self_player_id: str | None = None,
+        lanes_cache: tuple[dict[str, dict], dict[str, dict]] | None = None,
+    ) -> dict:
         curr_wave_def = get_wave(self.global_wave).to_dict() if self.global_wave > 0 else None
         next_wave_def = (
             get_wave(self.global_wave + 1).to_dict()
@@ -1680,6 +1707,21 @@ class SoldierTDEngine:
             else None
         )
         me = self.players.get(self_player_id) if self_player_id else None
+        if lanes_cache is None:
+            lanes_cache = self.serialize_all_lanes_cache()
+        compact_by_pid, full_by_pid = lanes_cache
+
+        all_lanes: list[dict] = []
+        for pid in self.player_order:
+            if pid == self_player_id and pid in full_by_pid:
+                all_lanes.append(full_by_pid[pid])
+            elif pid in compact_by_pid:
+                all_lanes.append(compact_by_pid[pid])
+
+        view_lane = full_by_pid.get(view_player_id)
+        if view_lane is None:
+            view_lane = self.serialize_player_lane(view_player_id, include_builder=True)
+
         return {
             "type": "state",
             "status": self.status,
@@ -1712,5 +1754,6 @@ class SoldierTDEngine:
                 "bonus_next_wave": me.bonus_next_wave,
                 "lumber_upgrades": dict(me.lumber_upgrades),
             } if me else None,
-            "view_lane": self.serialize_player_lane(view_player_id),
+            "view_lane": view_lane,
+            "lanes": all_lanes,
         }

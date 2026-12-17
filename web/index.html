@@ -270,7 +270,8 @@
             <button class="btn-speed" data-speed="4">4x</button>
           </div>
           <button id="btn-skip-prep" class="btn btn-xs btn-gold hidden">⏭️ 바로 시작</button>
-          <button id="btn-reset-cam" class="btn btn-xs btn-secondary" title="3D 시점 초기화 [R]">🎥 시점</button>
+          <button id="btn-overview-cam" class="btn btn-xs btn-primary" title="전 유저 통합 전장 한눈에 보기 [G]">🗺️ 전체</button>
+          <button id="btn-reset-cam" class="btn btn-xs btn-secondary" title="내 진영 시점 초기화 [R]">🎥 시점</button>
           <button id="btn-pause" class="btn btn-xs btn-secondary" title="일시정지">⏸</button>
           <button id="btn-open-matrix" class="btn btn-xs btn-secondary" title="공/방 상성표 [Tab]">📊 상성표</button>
           <button id="btn-open-help" class="btn btn-xs btn-secondary" title="조작법">❓</button>
@@ -284,7 +285,7 @@
         <!-- Left Sidebar: Live Standings + Mini-Maps + Event/Chat Feed -->
         <aside class="battle-sidebar">
           <div class="sidebar-header">
-            <span>🏆 실시간 순위 (클릭해 관전)</span>
+            <span>🏆 실시간 순위 (클릭 시 이동)</span>
             <span id="hud-survivors" class="survivor-count">0/0 생존</span>
           </div>
           <div id="standings-list" class="standings-list"></div>
@@ -299,10 +300,10 @@
 
         <!-- Center Stage + Bottom Command Dock -->
         <div class="battle-center">
-          <!-- Spectator Notice Banner -->
+          <!-- Camera Sector Location Banner (appears subtly while panning over rival sectors!) -->
           <div id="spectator-banner" class="spectator-banner hidden">
-            <span>👁️ 현재 <strong id="spectator-target-name"></strong> 님의 진영을 실시간 관전 중</span>
-            <button id="btn-return-own" class="btn btn-xs btn-gold">🏠 내 진영으로 복귀 [Space]</button>
+            <span>👁️ 통합 맵에서 <strong id="spectator-target-name"></strong> 님 구역 관전 중 (드래그·WASD로 자유 이동)</span>
+            <button id="btn-return-own" class="btn btn-xs btn-gold">🏠 내 진영으로 이동 [Space]</button>
           </div>
 
           <!-- Full 3D WebGL2 Viewport + Synced High-DPI HUD Overlay -->
@@ -424,9 +425,11 @@
             <li><kbd>1</kbd> ~ <kbd>5</kbd> : 기본 타워 건설 선택</li>
             <li><kbd>6</kbd> : ★ 궁극 타워 건설 선택 (나무 2 필요)</li>
             <li><kbd>U</kbd> : 선택된 타워 즉시 강화 (T1 → T2 → T3 → 마스터 +1~+6)</li>
-            <li><kbd>S</kbd> : 선택된 타워 판매 (투자 골드 80% 환급)</li>
+            <li><kbd>X</kbd> / <kbd>Delete</kbd> : 선택된 타워 판매 (투자 골드 80% 환급)</li>
             <li><kbd>B</kbd> : 보너스 유닛(황금 고블린) 소환</li>
-            <li><kbd>Space</kbd> : 관전 중 내 진영으로 즉시 복귀</li>
+            <li><kbd>WASD</kbd> / <kbd>방향키</kbd> / 좌클릭·휠 드래그 / 미니맵 클릭 : 통합 맵 자유 이동 &amp; 실시간 관전</li>
+            <li><kbd>G</kbd> : 전 유저 전체 전장 조감도 보기 / 내 진영 전환</li>
+            <li><kbd>Space</kbd> : 내 진영으로 카메라 즉시 복귀</li>
             <li><kbd>R</kbd> / 휠 / 우클릭 드래그 : 3D 카메라 초기화 · 줌 · 시점 회전</li>
             <li><kbd>Tab</kbd> : 공/방 상성표 열기 / 닫기</li>
             <li><kbd>Esc</kbd> / 우클릭 : 건설 취소 또는 선택 해제</li>
@@ -459,10 +462,10 @@
     </div>
   </div>
 
-  <script src="/vendor/three.min.js?v=14"></script>
-  <script src="/js/audio.js?v=14"></script>
-  <script src="/js/renderer3d.js?v=14"></script>
-  <script src="/js/ui.js?v=14"></script>
-  <script src="/js/app.js?v=14"></script>
+  <script src="/vendor/three.min.js?v=15"></script>
+  <script src="/js/audio.js?v=15"></script>
+  <script src="/js/renderer3d.js?v=15"></script>
+  <script src="/js/ui.js?v=15"></script>
+  <script src="/js/app.js?v=15"></script>
 </body>
 </html>

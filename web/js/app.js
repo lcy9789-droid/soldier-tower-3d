@@ -9,16 +9,19 @@
     ws: null,
     clientId: null,
     catalog: null,
+    buildersById: {},
     roomId: null,
     role: "player",
     lobbyState: null,
     gameState: null,
     victoryShown: false,
     pendingQuickMode: null,
+    overviewActive: false,
 
     uiState: {
       buildBlueprint: null,
       selectedTowerId: null,
+      selectedTowerPid: null,
       hoverTile: null,
       hoverPx: null,
       hoverScreen: null,
@@ -32,9 +35,22 @@
       lastY: 0,
     },
 
+    panDrag: {
+      active: false,
+      moved: false,
+      startX: 0,
+      startY: 0,
+      lastX: 0,
+      lastY: 0,
+    },
+
+    minimapDrag: false,
+    keysHeld: new Set(),
+
     renderer: null,
     lastFrameTime: performance.now(),
     seenEventSeq: 0,
+    lastCameraBannerPid: null,
   };
 
   function connectWS() {
@@ -85,6 +101,8 @@
       case "welcome":
         app.clientId = msg.client_id;
         app.catalog = msg.catalog;
+        app.buildersById = {};
+        for (const b of msg.catalog.builders || []) app.buildersById[b.id] = b;
         app.renderer.initMap(msg.catalog.grid);
         UI.renderMatrixModal(msg.catalog);
         UI.renderRoomList(msg.rooms, joinRoom);
@@ -132,6 +150,8 @@
         app.gameState = null;
         app.uiState.buildBlueprint = null;
         app.uiState.selectedTowerId = null;
+        app.uiState.selectedTowerPid = null;
+        app.overviewActive = false;
         app.renderer.clearFx();
         document.getElementById("modal-victory").classList.add("hidden");
         UI.showScreen("home");
@@ -144,6 +164,8 @@
         app.victoryShown = false;
         app.uiState.buildBlueprint = null;
         app.uiState.selectedTowerId = null;
+        app.uiState.selectedTowerPid = null;
+        app.overviewActive = false;
         app.renderer.clearFx();
         document.getElementById("modal-victory").classList.add("hidden");
         UI.showScreen("lobby");
@@ -182,6 +204,7 @@
         } else if (msg.action === "sell_tower") {
           SFX.playSell();
           app.uiState.selectedTowerId = null;
+          app.uiState.selectedTowerPid = null;
         }
         break;
 
@@ -192,18 +215,73 @@
     }
   }
 
+  function getAllLanes(state = app.gameState) {
+    if (!state) return [];
+    if (state.lanes && state.lanes.length) return state.lanes;
+    return state.view_lane ? [state.view_lane] : [];
+  }
+
+  function getOwnLane(state = app.gameState) {
+    const lanes = getAllLanes(state);
+    return lanes.find((l) => l.player_id === app.clientId) || (state && state.view_lane) || lanes[0] || null;
+  }
+
+  function updateCameraLocationBanner() {
+    const specBanner = document.getElementById("spectator-banner");
+    if (!specBanner || !app.gameState || !app.renderer) return;
+    const lanes = getAllLanes();
+    if (lanes.length <= 1) {
+      specBanner.classList.add("hidden");
+      return;
+    }
+    const focusPid = app.renderer.getCameraFocusPlayerId();
+    const isOverviewZoom = app.overviewActive || app.renderer.camZoom > 1.65;
+    const bannerKey = isOverviewZoom ? "_overview" : focusPid;
+    if (bannerKey === app.lastCameraBannerPid) return;
+    app.lastCameraBannerPid = bannerKey;
+
+    if (isOverviewZoom) {
+      specBanner.classList.add("hidden");
+      return;
+    }
+    if (focusPid && focusPid !== app.clientId) {
+      const target = lanes.find((l) => l.player_id === focusPid);
+      if (target) {
+        const b = target.builder || app.buildersById[target.builder_id];
+        specBanner.classList.remove("hidden");
+        document.getElementById("spectator-target-name").textContent = b ? `${target.name} (${b.name})` : target.name;
+        return;
+      }
+    }
+    specBanner.classList.add("hidden");
+  }
+
   function onGameState(state) {
     const firstEnter = !app.gameState;
     app.gameState = state;
+    const lanes = getAllLanes(state);
+    const ownLane = getOwnLane(state);
+
     if (firstEnter) {
       app.seenEventSeq = 0;
+      app.overviewActive = false;
+      app.lastCameraBannerPid = null;
       document.getElementById("battle-feed").innerHTML = "";
       UI.showScreen("battle");
-      setTimeout(() => app.renderer && app.renderer.resize(), 20);
+      setTimeout(() => {
+        if (app.renderer) {
+          app.renderer.resize();
+          app.renderer.focusPlayer(app.clientId, true, 1.0);
+        }
+      }, 20);
     }
 
-    const lane = state.view_lane;
-    app.uiState.isOwnLane = !!(lane && lane.player_id === app.clientId && lane.alive);
+    // Build / maintain ALL players together on ONE unified 3D arena!
+    if (app.renderer && lanes.length) {
+      app.renderer.syncArenaSectors(lanes, app.clientId);
+    }
+
+    app.uiState.isOwnLane = !!(ownLane && ownLane.player_id === app.clientId && ownLane.alive);
     if (!app.uiState.isOwnLane) {
       app.uiState.buildBlueprint = null;
     }
@@ -231,18 +309,20 @@
       UI.appendFeed(ev.message, cls);
     }
 
-    // Ingest lane visual FX
-    if (lane) {
-      app.renderer.ingestFx(lane.fx, state.speed, state.paused);
+    // Ingest ALL players' visual FX on the unified world simultaneously!
+    if (app.renderer && lanes.length) {
+      app.renderer.ingestAllFx(lanes, app.clientId, state.speed, state.paused);
     }
 
     // Update DOM HUD
     UI.renderBattleTopBar(state, app.clientId, app.catalog);
     UI.renderStandings(state, app.clientId, app.renderer, (targetPid) => {
-      app.renderer.clearFx();
-      app.uiState.selectedTowerId = null;
-      send({ type: "set_view_lane", player_id: targetPid });
+      // Smoothly glide camera on the unified map right over the clicked player's fortress!
+      app.overviewActive = false;
+      if (app.renderer) app.renderer.focusPlayer(targetPid, false, 1.0);
+      updateCameraLocationBanner();
     });
+    updateCameraLocationBanner();
     refreshCommandDock();
 
     if (state.status === "finished" && !app.victoryShown) {
@@ -382,7 +462,20 @@
       btn.addEventListener("click", () => send({ type: "set_speed", speed: Number(btn.dataset.speed) }));
     });
     document.getElementById("btn-skip-prep").addEventListener("click", () => send({ type: "skip_prep" }));
-    document.getElementById("btn-reset-cam").addEventListener("click", () => app.renderer && app.renderer.resetCamera());
+    const btnOverview = document.getElementById("btn-overview-cam");
+    if (btnOverview) {
+      btnOverview.addEventListener("click", () => {
+        if (!app.renderer) return;
+        app.overviewActive = !app.overviewActive;
+        if (app.overviewActive) app.renderer.focusOverview(false);
+        else app.renderer.focusPlayer(app.clientId, false, 1.0);
+        updateCameraLocationBanner();
+      });
+    }
+    document.getElementById("btn-reset-cam").addEventListener("click", () => {
+      app.overviewActive = false;
+      if (app.renderer) app.renderer.resetCamera(app.clientId);
+    });
     document.getElementById("btn-pause").addEventListener("click", () => send({ type: "toggle_pause" }));
     document.getElementById("btn-mute").addEventListener("click", (e) => {
       const muted = SFX.toggleMute();
@@ -392,7 +485,9 @@
       if (confirm("현재 대전에서 나가시겠습니까?")) send({ type: "leave_room" });
     });
     document.getElementById("btn-return-own").addEventListener("click", () => {
-      if (app.clientId) send({ type: "set_view_lane", player_id: app.clientId });
+      app.overviewActive = false;
+      if (app.renderer && app.clientId) app.renderer.focusPlayer(app.clientId, false, 1.0);
+      updateCameraLocationBanner();
     });
 
     document.querySelectorAll(".btn-lumber").forEach((btn) => {
@@ -417,27 +512,68 @@
     document.getElementById("btn-rematch").addEventListener("click", () => send({ type: "rematch" }));
     document.getElementById("btn-victory-home").addEventListener("click", () => send({ type: "leave_room" }));
 
-    // 3D Viewport mouse, wheel zoom & orbit interactions
+    // 3D Viewport mouse, wheel zoom, unified map pan & orbit interactions
     const viewport = document.getElementById("game-viewport");
     viewport.addEventListener("wheel", (ev) => {
       ev.preventDefault();
+      app.overviewActive = false;
       if (app.renderer) app.renderer.zoomBy(ev.deltaY);
     }, { passive: false });
 
     viewport.addEventListener("mousedown", (ev) => {
-      if (ev.button === 1 || ev.button === 2 || (ev.button === 0 && ev.altKey)) {
+      const rect = viewport.getBoundingClientRect();
+      const sx = ev.clientX - rect.left;
+      const sy = ev.clientY - rect.top;
+
+      // 1. Click/drag inside Unified World Minimap -> jump camera immediately!
+      if (ev.button === 0 && app.renderer) {
+        const mmHit = app.renderer.hitTestMinimap(sx, sy);
+        if (mmHit) {
+          app.minimapDrag = true;
+          app.overviewActive = false;
+          app.renderer.panToWorldPoint(mmHit.wx, mmHit.wz, true);
+          updateCameraLocationBanner();
+          return;
+        }
+      }
+
+      // 2. Right-drag or Alt+Left-drag -> 3D Orbit (rotate yaw/pitch)
+      if (ev.button === 2 || (ev.button === 0 && ev.altKey)) {
         app.orbitDrag.active = true;
         app.orbitDrag.moved = false;
         app.orbitDrag.lastX = ev.clientX;
         app.orbitDrag.lastY = ev.clientY;
+        return;
+      }
+
+      // 3. Middle-drag or Left-drag -> Smooth RTS Pan across the unified multi-player map!
+      if (ev.button === 1 || ev.button === 0) {
+        if (ev.button === 1) ev.preventDefault();
+        app.panDrag.active = true;
+        app.panDrag.moved = false;
+        app.panDrag.startX = ev.clientX;
+        app.panDrag.startY = ev.clientY;
+        app.panDrag.lastX = ev.clientX;
+        app.panDrag.lastY = ev.clientY;
       }
     });
 
     window.addEventListener("mouseup", () => {
       app.orbitDrag.active = false;
+      app.panDrag.active = false;
+      app.minimapDrag = false;
     });
 
     viewport.addEventListener("mousemove", (ev) => {
+      if (app.minimapDrag && app.renderer) {
+        const rect = viewport.getBoundingClientRect();
+        const mmHit = app.renderer.hitTestMinimap(ev.clientX - rect.left, ev.clientY - rect.top);
+        if (mmHit) {
+          app.renderer.panToWorldPoint(mmHit.wx, mmHit.wz, true);
+          updateCameraLocationBanner();
+        }
+        return;
+      }
       if (app.orbitDrag.active) {
         const dx = ev.clientX - app.orbitDrag.lastX;
         const dy = ev.clientY - app.orbitDrag.lastY;
@@ -447,9 +583,24 @@
         if (app.renderer) app.renderer.orbitBy(dx, dy);
         return;
       }
+      if (app.panDrag.active) {
+        const dx = ev.clientX - app.panDrag.lastX;
+        const dy = ev.clientY - app.panDrag.lastY;
+        if (!app.panDrag.moved && Math.hypot(ev.clientX - app.panDrag.startX, ev.clientY - app.panDrag.startY) > 6) {
+          app.panDrag.moved = true;
+          app.overviewActive = false;
+        }
+        app.panDrag.lastX = ev.clientX;
+        app.panDrag.lastY = ev.clientY;
+        if (app.panDrag.moved && app.renderer) {
+          app.renderer.panByScreen(dx, dy);
+          updateCameraLocationBanner();
+          return;
+        }
+      }
       const pos = getBoardPos(ev);
       if (pos) {
-        app.uiState.hoverTile = { col: pos.col, row: pos.row };
+        app.uiState.hoverTile = { playerId: pos.playerId, col: pos.col, row: pos.row };
         app.uiState.hoverPx = { x: pos.x, y: pos.y };
         app.uiState.hoverScreen = { x: pos.screenX, y: pos.screenY };
       }
@@ -465,21 +616,32 @@
       ev.preventDefault();
       if (app.orbitDrag.moved) {
         app.orbitDrag.moved = false;
-        return; // Right-drag rotated 3D camera; don't clear selection!
+        return;
       }
       app.uiState.buildBlueprint = null;
       app.uiState.selectedTowerId = null;
+      app.uiState.selectedTowerPid = null;
       refreshCommandDock();
     });
 
     viewport.addEventListener("click", (ev) => {
-      if (ev.altKey || !app.gameState || !app.gameState.view_lane) return;
-      const lane = app.gameState.view_lane;
+      if (app.panDrag.moved) {
+        app.panDrag.moved = false;
+        return; // Left-drag panned the unified map; don't accidentally click/build!
+      }
+      if (ev.altKey || !app.gameState) return;
+      const rect = viewport.getBoundingClientRect();
+      if (app.renderer && app.renderer.hitTestMinimap(ev.clientX - rect.left, ev.clientY - rect.top)) {
+        return;
+      }
+
+      const lanes = getAllLanes();
+      const ownLane = getOwnLane();
       const pos = getBoardPos(ev);
       if (!pos) return;
 
-      // 1. If in build mode on own lane -> place tower!
-      if (app.uiState.isOwnLane && app.uiState.buildBlueprint) {
+      // 1. If in build mode & clicked on YOUR OWN sector -> place tower!
+      if (app.uiState.isOwnLane && app.uiState.buildBlueprint && pos.playerId === app.clientId) {
         send({
           type: "build_tower",
           tower_id: app.uiState.buildBlueprint.id,
@@ -489,19 +651,25 @@
         return;
       }
 
-      // 2. Check if clicked an existing tower
-      const clickedTower = lane.towers.find((t) => t.col === pos.col && t.row === pos.row);
-      if (clickedTower) {
-        app.uiState.selectedTowerId = clickedTower.id;
-        refreshCommandDock();
-        return;
+      // 2. Check if clicked an existing tower on ANY player's sector (inspect rivals or manage own!)
+      if (pos.playerId) {
+        const targetLane = lanes.find((l) => l.player_id === pos.playerId);
+        if (targetLane) {
+          const clickedTower = targetLane.towers.find((t) => t.col === pos.col && t.row === pos.row);
+          if (clickedTower) {
+            app.uiState.selectedTowerId = clickedTower.id;
+            app.uiState.selectedTowerPid = targetLane.player_id;
+            refreshCommandDock();
+            return;
+          }
+        }
       }
 
-      // 3. Check if clicked a 3D creep on own lane (projected screen distance!) -> set Focus Fire (점사)!
-      if (app.uiState.isOwnLane) {
+      // 3. Check if clicked a 3D creep on YOUR OWN sector -> set Focus Fire (점사)!
+      if (app.uiState.isOwnLane && ownLane) {
         let bestCreep = null;
         let bestDist = 32;
-        for (const c of lane.creeps) {
+        for (const c of ownLane.creeps) {
           if (c._cx === undefined) continue;
           const d = Math.hypot(pos.screenX - c._cx, pos.screenY - c._cy);
           if (d < bestDist) {
@@ -517,14 +685,14 @@
       }
 
       app.uiState.selectedTowerId = null;
+      app.uiState.selectedTowerPid = null;
       refreshCommandDock();
     });
 
-    // Keyboard shortcuts
+    // Keyboard shortcuts (including smooth WASD / Arrow-key RTS panning across the unified world!)
     window.addEventListener("keydown", (ev) => {
       if (ev.key === "Shift") app.shiftHeld = true;
 
-      // Ignore hotkeys when typing in an input
       const tag = document.activeElement?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
         if (ev.key === "Escape") document.activeElement.blur();
@@ -538,11 +706,21 @@
       }
 
       if (!app.gameState) return;
-      const lane = app.gameState.view_lane;
+      const ownLane = getOwnLane();
+      const lower = ev.key.toLowerCase();
+
+      // Smooth WASD / Arrow camera pan keys
+      if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(lower)) {
+        if (lower.startsWith("arrow")) ev.preventDefault();
+        app.keysHeld.add(lower);
+        app.overviewActive = false;
+        return;
+      }
 
       if (ev.key === "Escape") {
         app.uiState.buildBlueprint = null;
         app.uiState.selectedTowerId = null;
+        app.uiState.selectedTowerPid = null;
         document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
         refreshCommandDock();
         return;
@@ -550,8 +728,18 @@
 
       if (ev.key === " ") {
         ev.preventDefault();
-        if (app.clientId && lane && lane.player_id !== app.clientId) {
-          send({ type: "set_view_lane", player_id: app.clientId });
+        app.overviewActive = false;
+        if (app.renderer && app.clientId) app.renderer.focusPlayer(app.clientId, false, 1.0);
+        updateCameraLocationBanner();
+        return;
+      }
+
+      if (lower === "g") {
+        if (app.renderer) {
+          app.overviewActive = !app.overviewActive;
+          if (app.overviewActive) app.renderer.focusOverview(false);
+          else app.renderer.focusPlayer(app.clientId, false, 1.0);
+          updateCameraLocationBanner();
         }
         return;
       }
@@ -561,29 +749,32 @@
         return;
       }
 
-      if (ev.key.toLowerCase() === "r") {
-        if (app.renderer) app.renderer.resetCamera();
+      if (lower === "r") {
+        app.overviewActive = false;
+        if (app.renderer) app.renderer.resetCamera(app.clientId);
         return;
       }
 
-      if (!app.uiState.isOwnLane || !lane) return;
+      if (!app.uiState.isOwnLane || !ownLane) return;
 
-      // 1..6 build hotkeys
+      // 1..6 build hotkeys (always bind to YOUR OWN builder!)
       if (ev.key >= "1" && ev.key <= "6") {
         const slot = Number(ev.key);
-        const bp = lane.builder.towers.find((t) => t.slot === slot);
+        const builder = ownLane.builder || app.buildersById[ownLane.builder_id];
+        const bp = builder && builder.towers.find((t) => t.slot === slot);
         if (bp) {
           app.uiState.buildBlueprint = app.uiState.buildBlueprint?.id === bp.id ? null : bp;
           app.uiState.selectedTowerId = null;
+          app.uiState.selectedTowerPid = null;
           refreshCommandDock();
         }
         return;
       }
 
-      const lower = ev.key.toLowerCase();
-      if (lower === "u" && app.uiState.selectedTowerId) {
+      const ownTowerSelected = app.uiState.selectedTowerId && (!app.uiState.selectedTowerPid || app.uiState.selectedTowerPid === app.clientId);
+      if (lower === "u" && ownTowerSelected) {
         send({ type: "upgrade_tower", tower_id: app.uiState.selectedTowerId });
-      } else if (lower === "s" && app.uiState.selectedTowerId) {
+      } else if ((lower === "x" || ev.key === "Delete" || ev.key === "Backspace") && ownTowerSelected) {
         send({ type: "sell_tower", tower_id: app.uiState.selectedTowerId });
       } else if (lower === "b") {
         send({ type: "summon_bonus" });
@@ -592,6 +783,14 @@
 
     window.addEventListener("keyup", (ev) => {
       if (ev.key === "Shift") app.shiftHeld = false;
+      app.keysHeld.delete(ev.key.toLowerCase());
+    });
+
+    window.addEventListener("blur", () => {
+      app.keysHeld.clear();
+      app.panDrag.active = false;
+      app.orbitDrag.active = false;
+      app.minimapDrag = false;
     });
   }
 
@@ -599,7 +798,25 @@
     const dt = Math.min(0.08, (now - app.lastFrameTime) / 1000);
     app.lastFrameTime = now;
     if (app.gameState && app.renderer) {
-      app.renderer.render(app.gameState.view_lane, app.uiState, dt);
+      // Smooth continuous WASD / Arrow-key panning across the unified arena
+      if (app.keysHeld.size > 0) {
+        const ax = (app.keysHeld.has("d") || app.keysHeld.has("arrowright") ? 1 : 0) -
+                   (app.keysHeld.has("a") || app.keysHeld.has("arrowleft") ? 1 : 0);
+        const az = (app.keysHeld.has("s") || app.keysHeld.has("arrowdown") ? 1 : 0) -
+                   (app.keysHeld.has("w") || app.keysHeld.has("arrowup") ? 1 : 0);
+        if (ax || az) {
+          app.renderer.panByKeys(ax, az, dt);
+          updateCameraLocationBanner();
+        }
+      }
+      const lanes = getAllLanes();
+      const ownLane = getOwnLane();
+      app.renderer.render(lanes, app.uiState, dt, {
+        ownLane,
+        standings: app.gameState.standings || [],
+        myPid: app.clientId,
+        buildersById: app.buildersById,
+      });
     }
     requestAnimationFrame(renderLoop);
   }

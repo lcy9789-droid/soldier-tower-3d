@@ -57,13 +57,32 @@
       this.segLens = [];
       this.segAngles = [];
 
-      // Camera orbit/zoom state (classic WC3 Reforged elevated isometric angle!)
+      // Camera orbit/zoom/pan state (classic WC3 Reforged elevated isometric angle on Unified World!)
       this.camTarget = new THREE.Vector3(468, 6, 418);
-      this.camZoom = 1.0;        // 0.52 (close-up) .. 1.22 (overview)
+      this.camGoal = new THREE.Vector3(468, 6, 418);
+      this.camZoom = 1.0;        // 0.45 (close-up) .. dynamic overviewZoom (all players!)
+      this.camZoomGoal = 1.0;
       this.camYaw = 0.0;         // radians around Y
       this.camPitch = 0.96;      // ~55 deg elevation (classic WC3 camera)
       this.shakeTime = 0;
       this.shakeAmp = 0;
+
+      // Unified multi-player world sectors (1P..8P arranged around Central Grand Sanctum!)
+      this.sectorGapX = 160;
+      this.sectorGapZ = 160;
+      this.sectors = [];          // [{ player_id, name, color, gx, gz, ox, oz, cx, cz }]
+      this.sectorByPid = new Map();
+      this._arenaSig = "";
+      this.worldMinX = 0;
+      this.worldMaxX = 936;
+      this.worldMinZ = 0;
+      this.worldMaxZ = 828;
+      this.worldCenterX = 468;
+      this.worldCenterZ = 414;
+      this.worldSpanX = 936;
+      this.worldSpanZ = 828;
+      this.overviewZoom = 1.15;
+      this.minimapRect = null;    // { x, y, w, h } clickable unified arena radar overlay!
 
       // Three.js scene objects
       this._initThree();
@@ -122,10 +141,10 @@
 
     _initThree() {
       this.scene = new THREE.Scene();
-      this.scene.background = new THREE.Color(0x0f1922);
-      this.scene.fog = new THREE.FogExp2(0x111e26, 0.00038);
+      this.scene.background = new THREE.Color(0x0b151e);
+      this.scene.fog = new THREE.FogExp2(0x0d1822, 0.00010);
 
-      this.camera = new THREE.PerspectiveCamera(42, 4 / 3, 20, 3200);
+      this.camera = new THREE.PerspectiveCamera(42, 4 / 3, 20, 9500);
 
       this.renderer = new THREE.WebGLRenderer({
         antialias: true,
@@ -337,7 +356,7 @@
     }
 
     _updateCamera() {
-      // Base distance calibrated so the entire 26x23 Soldier TD v7.5 sector fills the viewport dramatically!
+      // Base distance calibrated so 1.0 zoom fits one 26x23 sector cleanly, and higher zoom shows ALL players!
       const baseDist = (this.viewW / Math.max(1, this.viewH) < 1.32 ? 1020 : 915) * this.camZoom;
       const horiz = baseDist * Math.cos(this.camPitch);
       const vy = baseDist * Math.sin(this.camPitch);
@@ -350,47 +369,199 @@
         this.camTarget.z + Math.cos(this.camYaw) * horiz + sz
       );
       this.camera.lookAt(this.camTarget);
+
+      // Keep directional sunlight & soft shadow frustum centered on whichever sector the camera is viewing!
+      if (this.dirLight) {
+        const zScale = Math.min(2.6, Math.max(1.0, this.camZoom * 0.92));
+        this.dirLight.target.position.set(this.camTarget.x, 0, this.camTarget.z);
+        this.dirLight.position.set(
+          this.camTarget.x - 320 * zScale,
+          660 * zScale,
+          this.camTarget.z - 260 * zScale
+        );
+        const d = Math.min(2000, 680 * zScale);
+        if (Math.abs(this.dirLight.shadow.camera.right - d) > 40) {
+          this.dirLight.shadow.camera.left = -d;
+          this.dirLight.shadow.camera.right = d;
+          this.dirLight.shadow.camera.top = d;
+          this.dirLight.shadow.camera.bottom = -d;
+          this.dirLight.shadow.camera.far = Math.max(2200, 1800 * zScale);
+          this.dirLight.shadow.camera.updateProjectionMatrix();
+        }
+      }
+    }
+
+    _clampWorldTarget(vec) {
+      const padX = 240;
+      const padZ = 220;
+      vec.x = Math.max(this.worldMinX - padX, Math.min(this.worldMaxX + padX, vec.x));
+      vec.z = Math.max(this.worldMinZ - padZ, Math.min(this.worldMaxZ + padZ, vec.z));
+      return vec;
     }
 
     zoomBy(deltaY) {
-      this.camZoom = Math.max(0.52, Math.min(1.28, this.camZoom + deltaY * 0.0008));
+      const maxZoom = Math.max(1.45, this.overviewZoom * 1.32);
+      this.camZoomGoal = Math.max(0.46, Math.min(maxZoom, this.camZoomGoal + deltaY * 0.0011 * Math.max(0.85, this.camZoomGoal * 0.75)));
+      this.camZoom = this.camZoomGoal;
       this._updateCamera();
     }
 
     orbitBy(dx, dy) {
       this.camYaw -= dx * 0.006;
-      this.camPitch = Math.max(0.52, Math.min(1.38, this.camPitch + dy * 0.005));
+      this.camPitch = Math.max(0.52, Math.min(1.42, this.camPitch + dy * 0.005));
       this._updateCamera();
     }
 
-    resetCamera() {
-      this.camTarget.set(this.mapW * 0.5, 6, this.mapH * 0.5 + 8);
-      this.camZoom = 1.0;
+    /** Smooth RTS camera panning by screen mouse drag delta (dx, dy). */
+    panByScreen(dx, dy) {
+      const speed = 1.08 * this.camZoom;
+      const cosY = Math.cos(this.camYaw);
+      const sinY = Math.sin(this.camYaw);
+      // Screen-right & screen-down mapped cleanly into world XZ along current camera yaw
+      const wx = (-dx * cosY - dy * sinY) * speed;
+      const wz = (dx * sinY - dy * cosY) * speed;
+      this.camTarget.x += wx;
+      this.camTarget.z += wz;
+      this._clampWorldTarget(this.camTarget);
+      this.camGoal.copy(this.camTarget);
+      this._updateCamera();
+    }
+
+    /** Smooth RTS camera panning by keyboard axes (rightX, downZ in [-1, 1]). */
+    panByKeys(axisX, axisZ, dt) {
+      if (!axisX && !axisZ) return;
+      const spd = 880 * Math.max(0.75, this.camZoom * 0.85) * dt;
+      const cosY = Math.cos(this.camYaw);
+      const sinY = Math.sin(this.camYaw);
+      const wx = (axisX * cosY + axisZ * sinY) * spd;
+      const wz = (-axisX * sinY + axisZ * cosY) * spd;
+      this.camTarget.x += wx;
+      this.camTarget.z += wz;
+      this._clampWorldTarget(this.camTarget);
+      this.camGoal.copy(this.camTarget);
+      this._updateCamera();
+    }
+
+    /** Smoothly glide the camera on the unified map to a specific player's sector! */
+    focusPlayer(pid, instant = false, targetZoom = 1.0) {
+      const s = this.sectorByPid.get(pid);
+      if (!s) return false;
+      this.camGoal.set(s.cx, 6, s.cz + 8);
+      if (targetZoom !== null) this.camZoomGoal = targetZoom;
+      if (instant) {
+        this.camTarget.copy(this.camGoal);
+        this.camZoom = this.camZoomGoal;
+        this._updateCamera();
+      }
+      return true;
+    }
+
+    /** Smoothly zoom out to see ALL players fighting simultaneously on one unified map! */
+    focusOverview(instant = false) {
+      this.camGoal.set(this.worldCenterX, 6, this.worldCenterZ + 12);
+      this.camZoomGoal = this.overviewZoom;
+      this.camYaw = 0.0;
+      this.camPitch = this.sectors.length >= 5 ? 1.12 : 1.04;
+      if (instant) {
+        this.camTarget.copy(this.camGoal);
+        this.camZoom = this.camZoomGoal;
+        this._updateCamera();
+      }
+    }
+
+    /** Pan camera to a specific unified world (wx, wz) point (used by Unified Minimap click!). */
+    panToWorldPoint(wx, wz, instant = false) {
+      this.camGoal.set(wx, 6, wz);
+      this._clampWorldTarget(this.camGoal);
+      if (instant) {
+        this.camTarget.copy(this.camGoal);
+        this._updateCamera();
+      }
+    }
+
+    /** Return player_id of the sector currently nearest to the camera center. */
+    getCameraFocusPlayerId() {
+      let bestPid = null;
+      let bestD2 = Infinity;
+      for (const s of this.sectors) {
+        const dx = this.camTarget.x - s.cx;
+        const dz = this.camTarget.z - s.cz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestPid = s.player_id;
+        }
+      }
+      return bestPid;
+    }
+
+    resetCamera(myPid = null) {
       this.camYaw = 0.0;
       this.camPitch = 0.96;
-      this._updateCamera();
+      if (myPid && this.sectorByPid.has(myPid)) {
+        this.focusPlayer(myPid, false, 1.0);
+      } else if (this.sectors.length) {
+        this.focusPlayer(this.sectors[0].player_id, false, 1.0);
+      } else {
+        this.camGoal.set(this.mapW * 0.5, 6, this.mapH * 0.5 + 8);
+        this.camZoomGoal = 1.0;
+        this.camTarget.copy(this.camGoal);
+        this.camZoom = 1.0;
+        this._updateCamera();
+      }
     }
 
-    /** Raycast mouse client coordinates to exact 3D board tile & world (x, z). */
+    /** Check if screen coordinates (sx, sy) hit the Unified Arena Minimap overlay; return world (wx, wz) or null. */
+    hitTestMinimap(sx, sy) {
+      const mr = this.minimapRect;
+      if (!mr || this.sectors.length <= 1) return null;
+      if (sx < mr.x || sx > mr.x + mr.w || sy < mr.y || sy > mr.y + mr.h) return null;
+      const nx = (sx - mr.x) / mr.w;
+      const nz = (sy - mr.y) / mr.h;
+      return {
+        wx: this.worldMinX + nx * this.worldSpanX,
+        wz: this.worldMinZ + nz * this.worldSpanZ,
+      };
+    }
+
+    /** Raycast mouse client coordinates to exact 3D sector, board tile & world (wx, wz). */
     screenToBoard(clientX, clientY) {
       const rect = this.renderer.domElement.getBoundingClientRect();
-      this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-      this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      const screenX = clientX - rect.left;
+      const screenY = clientY - rect.top;
+      this.ndc.x = (screenX / rect.width) * 2 - 1;
+      this.ndc.y = -(screenY / rect.height) * 2 + 1;
       this.raycaster.setFromCamera(this.ndc, this.camera);
 
       const hit = new THREE.Vector3();
       if (!this.raycaster.ray.intersectPlane(this.buildPlane, hit)) {
         return null;
       }
-      const col = Math.floor(hit.x / this.tileSize);
-      const row = Math.floor(hit.z / this.tileSize);
+
+      // Find which player's sector contains world (hit.x, hit.z)
+      let hitSector = null;
+      for (const s of this.sectors) {
+        if (hit.x >= s.ox && hit.x < s.ox + this.mapW && hit.z >= s.oz && hit.z < s.oz + this.mapH) {
+          hitSector = s;
+          break;
+        }
+      }
+      const ox = hitSector ? hitSector.ox : 0;
+      const oz = hitSector ? hitSector.oz : 0;
+      const localX = hit.x - ox;
+      const localY = hit.z - oz;
+      const col = Math.floor(localX / this.tileSize);
+      const row = Math.floor(localY / this.tileSize);
       return {
-        x: hit.x,
-        y: hit.z, // logical 2D y maps to 3D Z!
+        playerId: hitSector ? hitSector.player_id : null,
+        x: localX,
+        y: localY,
+        worldX: hit.x,
+        worldZ: hit.z,
         col,
         row,
-        screenX: clientX - rect.left,
-        screenY: clientY - rect.top,
+        screenX,
+        screenY,
       };
     }
 
@@ -487,8 +658,79 @@
       // Sync hover box to tileSize
       this.hoverBox.scale.set((this.tileSize - 2) / 38, 1, (this.tileSize - 2) / 38);
 
-      this.resetCamera();
+      // Default single-sector layout until match lanes arrive!
+      this.syncArenaSectors([{ player_id: "_default", name: "", color: "#3b82f6" }], "_default");
+    }
+
+    /** Arrange all players (1P..8P) onto ONE unified Soldier TD multi-sector continent! */
+    syncArenaSectors(lanes, myPid = null) {
+      if (!lanes || !lanes.length) return;
+      const sig = lanes.map((l) => `${l.player_id}:${l.color || ""}`).join("|");
+      if (sig === this._arenaSig) {
+        // Keep metadata fresh without rebuilding 3D geometry
+        for (const l of lanes) {
+          const s = this.sectorByPid.get(l.player_id);
+          if (s) s.name = l.name;
+        }
+        return;
+      }
+      this._arenaSig = sig;
+
+      const n = lanes.length;
+      const stepX = this.mapW + this.sectorGapX;
+      const stepZ = this.mapH + this.sectorGapZ;
+      // 1P: 1x1 | 2P: 2x1 | 3-4P: 2x2 around central monument | 5-8P: 3x3 ring around Central Grand Sanctum!
+      const slots =
+        n <= 1
+          ? [[0, 0]]
+          : n === 2
+          ? [[0, 0], [1, 0]]
+          : n <= 4
+          ? [[0, 0], [1, 0], [0, 1], [1, 1]]
+          : [[0, 0], [1, 0], [2, 0], [2, 1], [2, 2], [1, 2], [0, 2], [0, 1]];
+
+      this.sectors = [];
+      this.sectorByPid.clear();
+
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const l = lanes[i];
+        const [gx, gz] = slots[i % slots.length];
+        const ox = gx * stepX;
+        const oz = gz * stepZ;
+        const sec = {
+          player_id: l.player_id,
+          name: l.name || "",
+          color: l.color || "#38bdf8",
+          gx,
+          gz,
+          ox,
+          oz,
+          cx: ox + this.mapW * 0.5,
+          cz: oz + this.mapH * 0.5,
+        };
+        this.sectors.push(sec);
+        this.sectorByPid.set(l.player_id, sec);
+        minX = Math.min(minX, ox);
+        maxX = Math.max(maxX, ox + this.mapW);
+        minZ = Math.min(minZ, oz);
+        maxZ = Math.max(maxZ, oz + this.mapH);
+      }
+
+      this.worldMinX = minX;
+      this.worldMaxX = maxX;
+      this.worldMinZ = minZ;
+      this.worldMaxZ = maxZ;
+      this.worldCenterX = (minX + maxX) * 0.5;
+      this.worldCenterZ = (minZ + maxZ) * 0.5;
+      this.worldSpanX = Math.max(this.mapW, maxX - minX);
+      this.worldSpanZ = Math.max(this.mapH, maxZ - minZ);
+      this.overviewZoom = n <= 1 ? 1.05 : n === 2 ? 1.95 : n <= 4 ? 2.38 : 3.52;
+
       this._build3DTerrain();
+      // Immediately center camera on our own sector when match starts!
+      const focusPid = myPid && this.sectorByPid.has(myPid) ? myPid : this.sectors[0].player_id;
+      this.focusPlayer(focusPid, true, 1.0);
     }
 
     isBuildable(col, row) {
@@ -525,36 +767,38 @@
       this.torchLights = [];
 
       const ts = this.tileSize;
+      const secs = this.sectors.length
+        ? this.sectors
+        : [{ player_id: "_default", color: "#3b82f6", gx: 0, gz: 0, ox: 0, oz: 0, cx: this.mapW * 0.5, cz: this.mapH * 0.5 }];
+      const isMulti = secs.length > 1;
 
-      // 1. Deep Abyssal Frozen Chasm surrounding the floating citadel
-      const abyss = new THREE.Mesh(
-        new THREE.PlaneGeometry(3400, 3400),
-        new THREE.MeshStandardMaterial({ color: 0x050b16, roughness: 0.95, metalness: 0.05 })
+      // 1. Vast Abyssal Valley Floor beneath the entire Unified Multi-Player Continent!
+      const floorW = this.worldSpanX + 2600;
+      const floorH = this.worldSpanZ + 2400;
+      const valley = new THREE.Mesh(
+        new THREE.PlaneGeometry(floorW, floorH),
+        new THREE.MeshStandardMaterial({ color: 0x091318, roughness: 0.96, metalness: 0.03 })
       );
-      abyss.rotation.x = -Math.PI * 0.5;
-      abyss.position.set(this.mapW * 0.5, -42, this.mapH * 0.5);
-      this.terrainGroup.add(abyss);
+      valley.rotation.x = -Math.PI * 0.5;
+      valley.position.set(this.worldCenterX, -43, this.worldCenterZ);
+      valley.receiveShadow = true;
+      this.terrainGroup.add(valley);
 
-      // 2. Stepped Icecrown Fortress Foundation & Recessed Obsidian Road Tiles (honoring diagonal sector bevel!)
-      const dummy = new THREE.Object3D();
-      const roadTiles = [];
-      const outerTiles = [];
-      const pocketTiles = [];
+      // 2. Collect ALL road / outer / Kill-Pocket tiles across ALL player sectors into just 3 GPU InstancedMeshes!
+      const baseRoad = [];
+      const baseOuter = [];
+      const basePocket = [];
       for (let r = 0; r < this.rows; r++) {
         for (let c = 0; c < this.cols; c++) {
           const k = `${c},${r}`;
           if (this.voidTileSet.has(k)) continue;
-          if (this.pathTileSet.has(k)) {
-            roadTiles.push([c, r]);
-          } else if (this.enclosedPocketSet.has(k)) {
-            pocketTiles.push([c, r]);
-          } else {
-            outerTiles.push([c, r]);
-          }
+          if (this.pathTileSet.has(k)) baseRoad.push([c, r]);
+          else if (this.enclosedPocketSet.has(k)) basePocket.push([c, r]);
+          else baseOuter.push([c, r]);
         }
       }
 
-      // Instanced pixel-art cobblestone road trench plinths!
+      const dummy = new THREE.Object3D();
       const roadGeo = new THREE.BoxGeometry(ts, 42, ts);
       const roadMat = new THREE.MeshStandardMaterial({
         map: this.texRoadStone,
@@ -563,18 +807,20 @@
         color: 0xd4c9be,
       });
       this.texRoadStone.repeat.set(0.5, 0.5);
-      if (roadTiles.length) {
-        const instRoad = new THREE.InstancedMesh(roadGeo, roadMat, roadTiles.length);
+      if (baseRoad.length) {
+        const instRoad = new THREE.InstancedMesh(roadGeo, roadMat, baseRoad.length * secs.length);
         instRoad.receiveShadow = true;
-        roadTiles.forEach(([c, r], idx) => {
-          dummy.position.set(c * ts + ts * 0.5, -21, r * ts + ts * 0.5);
-          dummy.updateMatrix();
-          instRoad.setMatrixAt(idx, dummy.matrix);
-        });
+        let idx = 0;
+        for (const s of secs) {
+          for (const [c, r] of baseRoad) {
+            dummy.position.set(s.ox + c * ts + ts * 0.5, -21, s.oz + r * ts + ts * 0.5);
+            dummy.updateMatrix();
+            instRoad.setMatrixAt(idx++, dummy.matrix);
+          }
+        }
         this.terrainGroup.add(instRoad);
       }
 
-      // Elevated 3D Pixel-Art Mossy Castle Stone Terraces & Ornate Golden Sanctum Kill-Pockets!
       const tileGeo = new THREE.BoxGeometry(ts - 0.35, TERRACE_H + 42, ts - 0.35);
       const outerMat = new THREE.MeshStandardMaterial({
         map: this.texIceStone,
@@ -591,143 +837,254 @@
         emissiveIntensity: 0.55,
       });
 
-      if (outerTiles.length) {
-        const instOuter = new THREE.InstancedMesh(tileGeo, outerMat, outerTiles.length);
+      if (baseOuter.length) {
+        const instOuter = new THREE.InstancedMesh(tileGeo, outerMat, baseOuter.length * secs.length);
         instOuter.castShadow = true;
         instOuter.receiveShadow = true;
-        outerTiles.forEach(([c, r], idx) => {
-          dummy.position.set(c * ts + ts * 0.5, (TERRACE_H - 42) * 0.5, r * ts + ts * 0.5);
-          dummy.updateMatrix();
-          instOuter.setMatrixAt(idx, dummy.matrix);
-        });
+        let idx = 0;
+        for (const s of secs) {
+          for (const [c, r] of baseOuter) {
+            dummy.position.set(s.ox + c * ts + ts * 0.5, (TERRACE_H - 42) * 0.5, s.oz + r * ts + ts * 0.5);
+            dummy.updateMatrix();
+            instOuter.setMatrixAt(idx++, dummy.matrix);
+          }
+        }
         this.terrainGroup.add(instOuter);
       }
-      if (pocketTiles.length) {
-        const instPocket = new THREE.InstancedMesh(tileGeo, pocketMat, pocketTiles.length);
+      if (basePocket.length) {
+        const instPocket = new THREE.InstancedMesh(tileGeo, pocketMat, basePocket.length * secs.length);
         instPocket.castShadow = true;
         instPocket.receiveShadow = true;
-        pocketTiles.forEach(([c, r], idx) => {
-          dummy.position.set(c * ts + ts * 0.5, (TERRACE_H - 42) * 0.5 + 0.8, r * ts + ts * 0.5);
-          dummy.updateMatrix();
-          instPocket.setMatrixAt(idx, dummy.matrix);
-        });
+        let idx = 0;
+        for (const s of secs) {
+          for (const [c, r] of basePocket) {
+            dummy.position.set(s.ox + c * ts + ts * 0.5, (TERRACE_H - 42) * 0.5 + 0.8, s.oz + r * ts + ts * 0.5);
+            dummy.updateMatrix();
+            instPocket.setMatrixAt(idx++, dummy.matrix);
+          }
+        }
         this.terrainGroup.add(instPocket);
       }
 
-      // Iconic Soldier TD Central Bonus Chamber Monument (HD-2D Pixel Golden Treasure Altar!)
-      const bonusX = this.mapW - 115;
-      const bonusZ = this.mapH - 115;
-      const bonusDais = new THREE.Mesh(new THREE.CylinderGeometry(52, 62, 16, 8), this.matDarkStone);
-      bonusDais.position.set(bonusX, -34, bonusZ);
-      bonusDais.receiveShadow = true;
-      this.terrainGroup.add(bonusDais);
-      const bonusRim = new THREE.Mesh(new THREE.TorusGeometry(46, 2.4, 8, 28), this.matGold);
-      bonusRim.rotation.x = Math.PI * 0.5;
-      bonusRim.position.set(bonusX, -25, bonusZ);
-      this.terrainGroup.add(bonusRim);
-      const bonusProp = this._addPixelPropBillboard("prop_altar", bonusX, -24, bonusZ, 88, 88);
-      const bonusLight = new THREE.PointLight(0xfacc15, 1.8, 220, 1.5);
-      bonusLight.position.set(bonusX, 26, bonusZ);
-      this.terrainGroup.add(bonusLight);
-      this.portalObjects.push({ kind: "exit", mesh: bonusProp.mesh, halo: bonusRim, light: bonusLight, baseY: 42 });
+      // 3. Per-Sector Territory Borders, Crossroads Sigils, Waypoint Ribbon, Portals & Corner Props!
+      const crossroadRingGeo = new THREE.RingGeometry(11, 15.5, 24);
+      const lineMat = new THREE.LineDashedMaterial({
+        color: 0xfacc15,
+        dashSize: 10,
+        gapSize: 14,
+        transparent: true,
+        opacity: 0.35,
+      });
 
-      // 5. Glowing Golden Crossroads Sigils at all 5 Figure-8 Intersections!
-      for (const key of this.crossroadSet) {
-        const [c, r] = key.split(",").map(Number);
-        const cx = c * ts + ts * 0.5;
-        const cz = r * ts + ts * 0.5;
-        const ring = new THREE.Mesh(
-          new THREE.RingGeometry(11, 15.5, 24),
-          new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.65, side: THREE.DoubleSide })
-        );
-        ring.rotation.x = -Math.PI * 0.5;
-        ring.position.set(cx, 0.8, cz);
-        this.terrainGroup.add(ring);
-        this.crossroadRings.push(ring);
+      for (const s of secs) {
+        const ox = s.ox;
+        const oz = s.oz;
+
+        // Player-Colored Territory Glowing Perimeter Strips (instantly distinguishes each player on the unified map!)
+        if (isMulti) {
+          const borderHex = new THREE.Color(s.color || "#38bdf8").getHex();
+          const bMat = new THREE.MeshBasicMaterial({ color: borderHex, transparent: true, opacity: 0.72 });
+          const stripThick = 8;
+          const north = new THREE.Mesh(new THREE.BoxGeometry(this.mapW + 16, 4, stripThick), bMat);
+          north.position.set(ox + this.mapW * 0.5, TERRACE_H + 1, oz - 6);
+          const west = new THREE.Mesh(new THREE.BoxGeometry(stripThick, 4, this.mapH + 16), bMat);
+          west.position.set(ox - 6, TERRACE_H + 1, oz + this.mapH * 0.5);
+          const south = new THREE.Mesh(new THREE.BoxGeometry(this.mapW * 0.54, 4, stripThick), bMat);
+          south.position.set(ox + this.mapW * 0.27, TERRACE_H + 1, oz + this.mapH + 6);
+          const east = new THREE.Mesh(new THREE.BoxGeometry(stripThick, 4, this.mapH * 0.52), bMat);
+          east.position.set(ox + this.mapW + 6, TERRACE_H + 1, oz + this.mapH * 0.26);
+          this.terrainGroup.add(north, west, south, east);
+        }
+
+        // Individual Bonus Shrine on solo diagonal chasm
+        if (!isMulti) {
+          const bonusX = ox + this.mapW - 115;
+          const bonusZ = oz + this.mapH - 115;
+          const bonusDais = new THREE.Mesh(new THREE.CylinderGeometry(52, 62, 16, 8), this.matDarkStone);
+          bonusDais.position.set(bonusX, -34, bonusZ);
+          bonusDais.receiveShadow = true;
+          this.terrainGroup.add(bonusDais);
+          const bonusRim = new THREE.Mesh(new THREE.TorusGeometry(46, 2.4, 8, 28), this.matGold);
+          bonusRim.rotation.x = Math.PI * 0.5;
+          bonusRim.position.set(bonusX, -25, bonusZ);
+          this.terrainGroup.add(bonusRim);
+          const bonusProp = this._addPixelPropBillboard("prop_altar", bonusX, -24, bonusZ, 88, 88);
+          const bonusLight = new THREE.PointLight(0xfacc15, 1.8, 220, 1.5);
+          bonusLight.position.set(bonusX, 26, bonusZ);
+          this.terrainGroup.add(bonusLight);
+          this.portalObjects.push({ kind: "exit", mesh: bonusProp.mesh, halo: bonusRim, light: bonusLight, baseY: 42 });
+        }
+
+        // 5 Glowing Golden Crossroads Sigils
+        for (const key of this.crossroadSet) {
+          const [c, r] = key.split(",").map(Number);
+          const ring = new THREE.Mesh(
+            crossroadRingGeo,
+            new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.62, side: THREE.DoubleSide })
+          );
+          ring.rotation.x = -Math.PI * 0.5;
+          ring.position.set(ox + c * ts + ts * 0.5, 0.8, oz + r * ts + ts * 0.5);
+          this.terrainGroup.add(ring);
+          this.crossroadRings.push(ring);
+        }
+
+        // Subtle Dashed Waypoint Ribbon
+        if (this.waypointsPx.length >= 2) {
+          const pts = this.waypointsPx.map(([x, y]) => new THREE.Vector3(ox + x, 1.2, oz + y));
+          const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+          const pathLine = new THREE.Line(lineGeo, lineMat);
+          pathLine.computeLineDistances();
+          this.terrainGroup.add(pathLine);
+        }
+
+        // Watchtowers & Braziers (skip extra PointLights on multi-sector arena to stay well inside WebGL light limits!)
+        for (const [cx, cz] of [
+          [ox - 22, oz - 20],
+          [ox + this.mapW + 22, oz - 20],
+          [ox - 22, oz + this.mapH + 12],
+        ]) {
+          this._addPixelPropBillboard("prop_tower", cx, -10, cz, 80, 102);
+        }
+        const braziers = isMulti
+          ? [[ox + 240, oz - 24], [ox + 680, oz - 24]]
+          : [[ox + 240, oz - 24], [ox + 680, oz - 24], [ox - 24, oz + 380], [ox + this.mapW + 24, oz + 240]];
+        for (const [bx, bz] of braziers) {
+          const br = this._addPixelPropBillboard("prop_brazier", bx, -2, bz, 48, 60);
+          if (!isMulti) {
+            const light = new THREE.PointLight(0xff8c2b, 1.5, 240, 1.6);
+            light.position.set(bx, 50, bz);
+            this.terrainGroup.add(light);
+            this.torchLights.push({ light, flame: br.mesh, phase: bx + bz, isSprite: true });
+          }
+        }
+
+        // Spawn Hellgate & Exit Crystal Shrine
+        if (this.waypointsPx.length >= 2) {
+          const [sx, sz] = this.waypointsPx[0];
+          this._buildSpawnHellgate(ox + sx, oz + sz, !isMulti);
+          const [ex, ez] = this.waypointsPx[this.waypointsPx.length - 1];
+          this._buildSanctuaryCore(ox + ex, oz + ez, !isMulti);
+        }
       }
 
-      // 6. Subtle Animated Path Waypoint Flow Ribbon along the Road Trench
-      if (this.waypointsPx.length >= 2) {
-        const pts = this.waypointsPx.map(([x, y]) => new THREE.Vector3(x, 1.2, y));
-        const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
-        const lineMat = new THREE.LineDashedMaterial({
-          color: 0xfacc15,
-          dashSize: 10,
-          gapSize: 14,
-          transparent: true,
-          opacity: 0.35,
-        });
-        const pathLine = new THREE.Line(lineGeo, lineMat);
-        pathLine.computeLineDistances();
-        this.terrainGroup.add(pathLine);
+      // 4. Unified Multi-Player Grand Central Golden Monument & Connecting Stone Bridges!
+      if (isMulti) {
+        this._buildUnifiedArenaCenterAndBridges(secs);
       }
 
-      // 7. Retro Pixel-Art Castle Watchtowers & Flaming Torch Braziers at Citadel Corners!
-      for (const [cx, cz] of [
-        [-22, -20],
-        [this.mapW + 22, -20],
-        [-22, this.mapH + 12],
-      ]) {
-        this._addPixelPropBillboard("prop_tower", cx, -10, cz, 86, 108);
-      }
-      for (const [bx, bz] of [
-        [240, -24],
-        [680, -24],
-        [-24, 380],
-        [this.mapW + 24, 240],
-      ]) {
-        const br = this._addPixelPropBillboard("prop_brazier", bx, -2, bz, 50, 62);
-        const light = new THREE.PointLight(0xff8c2b, 1.5, 240, 1.6);
-        light.position.set(bx, 50, bz);
-        this.terrainGroup.add(light);
-        this.torchLights.push({ light, flame: br.mesh, phase: bx + bz, isSprite: true });
-      }
-
-      // 8. HD-2D Pixel Demon Spawn Portal Gate & Pixel Crystal Exit Shrine!
-      if (this.waypointsPx.length >= 2) {
-        const [sx, sz] = this.waypointsPx[0];
-        this._buildSpawnHellgate(sx, sz);
-        const [ex, ez] = this.waypointsPx[this.waypointsPx.length - 1];
-        this._buildSanctuaryCore(ex, ez);
-      }
-
-      // 9. Retro Pixel-Art RPG Evergreen Forest & Cliffs Framing the Citadel!
-      this._buildNorthrendScenery();
+      // 5. Pixel-Art Evergreen Pines framing the Outer Perimeter of the Unified World!
+      this._buildNorthrendScenery(isMulti);
     }
 
-    _buildNorthrendScenery() {
-      // Crisp HD-2D Retro RPG Pixel Pine Forest framing the stone fortress (replaces smooth low-poly cones!)
-      const trees = [
-        [-68, 25, 86], [-118, 95, 102], [-64, 175, 82], [-125, 255, 98], [-72, 330, 88],
-        [-115, 455, 104], [-68, 535, 84], [-118, 635, 96], [-70, 725, 88],
-        [1002, 25, 86], [1055, 105, 102], [1006, 185, 84], [1062, 295, 98],
-        [1012, 395, 88], [1058, 495, 96], [1004, 595, 84],
-        [65, -72, 92], [155, -88, 104], [345, -78, 96], [465, -86, 106],
-        [585, -76, 94], [785, -84, 102], [875, -70, 90],
-      ];
-      for (const [tx, tz, sz] of trees) {
-        this._addPixelPropBillboard("prop_pine", tx, -30, tz, sz, sz * 1.15);
+    _buildUnifiedArenaCenterAndBridges(secs) {
+      const bridgeMat = new THREE.MeshStandardMaterial({
+        map: this.texIceStone,
+        roughness: 0.78,
+        metalness: 0.14,
+        color: 0xc2bab0,
+      });
+      const trimMat = this.matGold;
+
+      // Connect adjacent grid sectors with iconic stone causeway bridges!
+      const byGrid = new Map(secs.map((s) => [`${s.gx},${s.gz}`, s]));
+      for (const s of secs) {
+        const right = byGrid.get(`${s.gx + 1},${s.gz}`);
+        if (right) {
+          const bx = s.ox + this.mapW + this.sectorGapX * 0.5;
+          const bz = s.oz + 260;
+          const deck = new THREE.Mesh(new THREE.BoxGeometry(this.sectorGapX + 24, 18, 96), bridgeMat);
+          deck.position.set(bx, -6, bz);
+          deck.receiveShadow = true;
+          const r1 = new THREE.Mesh(new THREE.BoxGeometry(this.sectorGapX + 16, 4, 6), trimMat);
+          r1.position.set(bx, 5, bz - 45);
+          const r2 = r1.clone();
+          r2.position.set(bx, 5, bz + 45);
+          this.terrainGroup.add(deck, r1, r2);
+        }
+        const down = byGrid.get(`${s.gx},${s.gz + 1}`);
+        if (down) {
+          const bx = s.ox + 280;
+          const bz = s.oz + this.mapH + this.sectorGapZ * 0.5;
+          const deck = new THREE.Mesh(new THREE.BoxGeometry(96, 18, this.sectorGapZ + 24), bridgeMat);
+          deck.position.set(bx, -6, bz);
+          deck.receiveShadow = true;
+          const r1 = new THREE.Mesh(new THREE.BoxGeometry(6, 4, this.sectorGapZ + 16), trimMat);
+          r1.position.set(bx - 45, 5, bz);
+          const r2 = r1.clone();
+          r2.position.set(bx + 45, 5, bz);
+          this.terrainGroup.add(deck, r1, r2);
+        }
       }
-      // Subtle dark mossy valley floor beneath the fortress cliff
-      const valley = new THREE.Mesh(
-        new THREE.PlaneGeometry(2400, 2000),
-        new THREE.MeshStandardMaterial({ color: 0x0d1b18, roughness: 0.96, metalness: 0.02 })
-      );
-      valley.rotation.x = -Math.PI * 0.5;
-      valley.position.set(this.mapW * 0.5, -43, this.mapH * 0.5);
-      valley.receiveShadow = true;
-      this.terrainGroup.add(valley);
+
+      // Grand Central Golden Bonus Sanctum Monument right at the heart of the Unified Arena!
+      const isRing = secs.length >= 5;
+      const cx = this.worldCenterX;
+      const cz = this.worldCenterZ;
+      const daisR = isRing ? 240 : secs.length >= 3 ? 110 : 70;
+      const dais = new THREE.Mesh(new THREE.CylinderGeometry(daisR, daisR + 24, 24, 8), this.matDarkStone);
+      dais.position.set(cx, -28, cz);
+      dais.receiveShadow = true;
+      this.terrainGroup.add(dais);
+
+      const goldRing = new THREE.Mesh(new THREE.TorusGeometry(daisR * 0.82, 4.5, 8, 36), this.matGold);
+      goldRing.rotation.x = Math.PI * 0.5;
+      goldRing.position.set(cx, -14, cz);
+      this.terrainGroup.add(goldRing);
+
+      const altarSz = isRing ? 190 : 122;
+      const altarProp = this._addPixelPropBillboard("prop_altar", cx, -14, cz, altarSz, altarSz);
+      const centerLight = new THREE.PointLight(0xfacc15, 2.2, isRing ? 650 : 380, 1.4);
+      centerLight.position.set(cx, 75, cz);
+      this.terrainGroup.add(centerLight);
+      this.portalObjects.push({ kind: "exit", mesh: altarProp.mesh, halo: goldRing, light: centerLight, baseY: altarSz * 0.48 });
+
+      if (isRing) {
+        // 4 Royal Braziers & Pines decorating the spacious 8-player Center Island!
+        for (const [dx, dz] of [[-150, -140], [150, -140], [-150, 140], [150, 140]]) {
+          this._addPixelPropBillboard("prop_brazier", cx + dx, -14, cz + dz, 62, 76);
+        }
+      }
     }
 
-    _buildSpawnHellgate(x, z) {
+    _buildNorthrendScenery(isMulti) {
+      if (!isMulti) {
+        const trees = [
+          [-68, 25, 86], [-118, 95, 102], [-64, 175, 82], [-125, 255, 98], [-72, 330, 88],
+          [-115, 455, 104], [-68, 535, 84], [-118, 635, 96], [-70, 725, 88],
+          [1002, 25, 86], [1055, 105, 102], [1006, 185, 84], [1062, 295, 98],
+          [1012, 395, 88], [1058, 495, 96], [1004, 595, 84],
+          [65, -72, 92], [155, -88, 104], [345, -78, 96], [465, -86, 106],
+          [585, -76, 94], [785, -84, 102], [875, -70, 90],
+        ];
+        for (const [tx, tz, sz] of trees) {
+          this._addPixelPropBillboard("prop_pine", tx, -30, tz, sz, sz * 1.15);
+        }
+        return;
+      }
+      // Frame the outer perimeter of the entire Unified Multi-Player Continent with crisp pixel pines!
+      const step = 195;
+      for (let x = this.worldMinX - 80; x <= this.worldMaxX + 80; x += step) {
+        this._addPixelPropBillboard("prop_pine", x, -30, this.worldMinZ - 85, 102, 118);
+        this._addPixelPropBillboard("prop_pine", x, -30, this.worldMaxZ + 95, 102, 118);
+      }
+      for (let z = this.worldMinZ + 40; z <= this.worldMaxZ - 40; z += step) {
+        this._addPixelPropBillboard("prop_pine", this.worldMinX - 90, -30, z, 102, 118);
+        this._addPixelPropBillboard("prop_pine", this.worldMaxX + 90, -30, z, 102, 118);
+      }
+    }
+
+    _buildSpawnHellgate(x, z, addLight = true) {
       const prop = this._addPixelPropBillboard("prop_portal", x + 12, 0, z, 72, 78);
-      const light = new THREE.PointLight(0xef4444, 2.4, 240, 1.5);
-      light.position.set(x - 10, 34, z);
-      this.terrainGroup.add(light);
+      let light = null;
+      if (addLight) {
+        light = new THREE.PointLight(0xef4444, 2.4, 240, 1.5);
+        light.position.set(x - 10, 34, z);
+        this.terrainGroup.add(light);
+      }
       this.portalObjects.push({ kind: "spawn", mesh: prop.mesh, light });
     }
 
-    _buildSanctuaryCore(x, z) {
+    _buildSanctuaryCore(x, z, addLight = true) {
       const prop = this._addPixelPropBillboard("prop_exit", x, 0, z - 6, 66, 78);
       const halo = new THREE.Mesh(
         new THREE.TorusGeometry(18, 1.1, 8, 32),
@@ -736,9 +1093,12 @@
       halo.rotation.x = Math.PI * 0.5;
       halo.position.set(x, 4, z - 6);
       this.terrainGroup.add(halo);
-      const light = new THREE.PointLight(0x38bdf8, 2.4, 240, 1.5);
-      light.position.set(x, 42, z);
-      this.terrainGroup.add(light);
+      let light = null;
+      if (addLight) {
+        light = new THREE.PointLight(0x38bdf8, 2.4, 240, 1.5);
+        light.position.set(x, 42, z);
+        this.terrainGroup.add(light);
+      }
       this.portalObjects.push({ kind: "exit", mesh: prop.mesh, halo, light, baseY: 37 });
     }
 
@@ -759,9 +1119,9 @@
     // =========================================================================
     // HD-2D Retro Korean MMORPG Pixel-Art Hero Units on 3D Faction Rune Bases!
     // =========================================================================
-    _createTower3D(t) {
+    _createTower3D(t, ox = 0, oz = 0, allowLight = true) {
       const root = new THREE.Group();
-      root.position.set(t.x, TERRACE_H + (this.enclosedPocketSet.has(`${t.col},${t.row}`) ? 0.8 : 0), t.y);
+      root.position.set(ox + t.x, TERRACE_H + (this.enclosedPocketSet.has(`${t.col},${t.row}`) ? 0.8 : 0), oz + t.y);
 
       const atkHex = ATTACK_COLORS[t.attack_type] || 0x94a3b8;
       const accentHex = new THREE.Color(t.color || "#60a5fa").getHex();
@@ -802,9 +1162,11 @@
         ultHalo.position.y = pedH + spriteSize * 0.94;
         root.add(ultHalo);
 
-        const uLight = new THREE.PointLight(accentHex, 1.9, 195, 1.5);
-        uLight.position.y = pedH + spriteSize * 0.65;
-        root.add(uLight);
+        if (allowLight) {
+          const uLight = new THREE.PointLight(accentHex, 1.9, 195, 1.5);
+          uLight.position.y = pedH + spriteSize * 0.65;
+          root.add(uLight);
+        }
       }
 
       // 2. HD-2D Camera-Facing Retro Pixel-Art Hero Character Billboard!
@@ -1856,56 +2218,82 @@
     // =========================================================================
     // High-Impact Volumetric 3D Projectiles, Slashes, Lightning & Shockwaves!
     // =========================================================================
+    ingestAllFx(lanes, myPid, speed, paused) {
+      this.lastSnapTime = performance.now();
+      this.simSpeed = speed || 1.0;
+      this.paused = !!paused;
+      if (!lanes || !lanes.length) return;
+      const focusPid = this.getCameraFocusPlayerId();
+      for (const lane of lanes) {
+        if (!lane.fx || !lane.fx.length) continue;
+        const sec = this.sectorByPid.get(lane.player_id);
+        const ox = sec ? sec.ox : 0;
+        const oz = sec ? sec.oz : 0;
+        const playAudio = lane.player_id === myPid || lane.player_id === focusPid;
+        this._ingestLaneFx(lane.player_id, lane.fx, ox, oz, playAudio, lane.player_id === myPid);
+      }
+    }
+
     ingestFx(fxList, speed, paused) {
       this.lastSnapTime = performance.now();
       this.simSpeed = speed || 1.0;
       this.paused = !!paused;
       if (!fxList || !fxList.length) return;
+      const pid = this.sectors.length ? this.sectors[0].player_id : "_default";
+      this._ingestLaneFx(pid, fxList, 0, 0, true, true);
+    }
+
+    _ingestLaneFx(pid, fxList, ox, oz, playAudio, isMine) {
+      const multi = this.sectors.length > 1;
+      const projCap = multi ? 200 : 110;
+      const slashCap = multi ? 75 : 45;
+      const expCap = multi ? 80 : 50;
 
       for (const ev of fxList) {
         if (ev.kind === "proj") {
           const col = new THREE.Color(ev.color || "#38bdf8").getHex();
-          const tRec = ev.tid ? this.towerMeshes.get(ev.tid) : null;
+          const tKey = ev.tid ? `${pid}:${ev.tid}` : null;
+          const tRec = tKey ? this.towerMeshes.get(tKey) : null;
           const startY = tRec ? TERRACE_H + (tRec.weaponY || 22) : 34;
-          const p1 = new THREE.Vector3(ev.x1, startY, ev.y1);
-          const p2 = new THREE.Vector3(ev.x2, 14, ev.y2);
+          const wx1 = ox + ev.x1;
+          const wz1 = oz + ev.y1;
+          const wx2 = ox + ev.x2;
+          const wz2 = oz + ev.y2;
+          const p1 = new THREE.Vector3(wx1, startY, wz1);
+          const p2 = new THREE.Vector3(wx2, 14, wz2);
 
           if (tRec) tRec.recoil = 1.0;
 
-          // Trigger bright white hit-flash on struck 3D creep!
           if (ev.cid) {
-            const cRec = this.creepMeshes.get(ev.cid);
+            const cRec = this.creepMeshes.get(`${pid}:${ev.cid}`);
             if (cRec) cRec.hitFlash = 0.085;
           }
 
           if (ev.style === "beam" || ev.style === "lightning") {
-            // Thick Volumetric 3D Laser / Plasma Beam!
-            if (this.projectiles.length < 110) {
+            if (this.projectiles.length < projCap) {
               const rad = ev.crit ? 3.2 : 1.9;
               const beam = this._createVolumetricSegment(p1, p2, rad, ev.crit ? 0xfacc15 : col, 0.96);
               this.fxGroup.add(beam);
               this.projectiles.push({ mesh: beam, isBeam: true, t: 0, dur: 0.19 });
             }
-            this._spawnShockwaveRing(ev.x2, 8, ev.y2, ev.crit ? 36 : 22, ev.crit ? 0xfacc15 : col, 0.24);
-            this._spawn3DBurst(ev.x2, 16, ev.y2, col, 5, 80);
+            this._spawnShockwaveRing(wx2, 8, wz2, ev.crit ? 36 : 22, ev.crit ? 0xfacc15 : col, 0.24);
+            this._spawn3DBurst(wx2, 16, wz2, col, multi ? 3 : 5, 80);
           } else if (ev.style === "slash") {
-            // Sweeping Glowing 3D Sword-Slash Crescent Arc right across the target!
-            if (this.slashes.length < 45) {
+            if (this.slashes.length < slashCap) {
               const slashMesh = new THREE.Mesh(
                 this.geo.slashArc,
                 new THREE.MeshBasicMaterial({ color: ev.crit ? 0xfef08a : col, transparent: true, opacity: 0.96 })
               );
               const baseR = ev.crit ? 22 : 16;
-              slashMesh.position.set(ev.x2, 16, ev.y2);
+              slashMesh.position.set(wx2, 16, wz2);
               slashMesh.rotation.x = Math.PI * 0.35 + (Math.random() - 0.5) * 0.6;
-              slashMesh.rotation.z = Math.atan2(ev.y2 - ev.y1, ev.x2 - ev.x1) - 1.2;
+              slashMesh.rotation.z = Math.atan2(wz2 - wz1, wx2 - wx1) - 1.2;
               slashMesh.scale.setScalar(baseR);
               this.fxGroup.add(slashMesh);
               this.slashes.push({ mesh: slashMesh, baseR, t: 0, dur: 0.22 });
             }
-            this._spawn3DBurst(ev.x2, 16, ev.y2, ev.crit ? 0xfacc15 : col, 6, 95);
-          } else if (this.projectiles.length < 110) {
-            // Stretched Glowing 3D Bolt / Ki Sphere / Fiery Mortar Shell + Luminous Tracer Streak!
+            this._spawn3DBurst(wx2, 16, wz2, ev.crit ? 0xfacc15 : col, multi ? 3 : 6, 95);
+          } else if (this.projectiles.length < projCap) {
             const g = new THREE.Group();
             const isKi = ev.style === "ki";
             const isCannon = ev.style === "cannon";
@@ -1932,47 +2320,49 @@
               t: 0,
               dur: isCannon ? 0.26 : isKi ? 0.24 : 0.18,
             });
-            // Crisp volumetric tracer streak & impact spark on every shot so combat pops visually!
             const tracer = this._createVolumetricSegment(p1, p2, isKi ? 1.8 : 1.05, ev.crit ? 0xfef08a : col, 0.52);
             this.fxGroup.add(tracer);
             this.projectiles.push({ mesh: tracer, isBeam: true, t: 0, dur: 0.13 });
-            this._spawn3DBurst(ev.x2, 15, ev.y2, ev.crit ? 0xfacc15 : col, isKi || isCannon ? 6 : 3, 85);
+            this._spawn3DBurst(wx2, 15, wz2, ev.crit ? 0xfacc15 : col, isKi || isCannon ? 5 : 2, 85);
             if (isKi || isCannon) {
-              this._spawnShockwaveRing(ev.x2, 5, ev.y2, isKi ? 32 : 24, col, 0.25);
+              this._spawnShockwaveRing(wx2, 5, wz2, isKi ? 32 : 24, col, 0.25);
             }
           }
 
           if (ev.splash > 0) {
-            if (this.explosions.length < 50) {
+            if (this.explosions.length < expCap) {
               const dome = new THREE.Mesh(
                 this.geo.sphere,
                 new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.44 })
               );
-              dome.position.set(ev.x2, 10, ev.y2);
+              dome.position.set(wx2, 10, wz2);
               this.fxGroup.add(dome);
               this.explosions.push({ mesh: dome, maxR: ev.splash * 0.68, t: 0, dur: 0.34 });
             }
-            this._spawnShockwaveRing(ev.x2, 4, ev.y2, ev.splash * 0.85, col, 0.36);
-            this._spawn3DBurst(ev.x2, 14, ev.y2, col, 10, 115);
+            this._spawnShockwaveRing(wx2, 4, wz2, ev.splash * 0.85, col, 0.36);
+            this._spawn3DBurst(wx2, 14, wz2, col, multi ? 5 : 10, 115);
 
-            this.flashLight.color.setHex(col);
-            this.flashLight.position.set(ev.x2, 38, ev.y2);
-            this.flashLight.intensity = 3.2;
+            if (playAudio) {
+              this.flashLight.color.setHex(col);
+              this.flashLight.position.set(wx2, 38, wz2);
+              this.flashLight.intensity = 3.2;
+            }
           }
           if (ev.crit) {
-            this._spawnShockwaveRing(ev.x2, 6, ev.y2, 42, 0xfacc15, 0.30);
-            this._spawn3DBurst(ev.x2, 18, ev.y2, 0xfacc15, 9, 110);
-            this.shakeTime = Math.max(this.shakeTime, 0.10);
-            this.shakeAmp = Math.max(this.shakeAmp, 4.5);
+            this._spawnShockwaveRing(wx2, 6, wz2, 42, 0xfacc15, 0.30);
+            this._spawn3DBurst(wx2, 18, wz2, 0xfacc15, multi ? 5 : 9, 110);
+            if (isMine) {
+              this.shakeTime = Math.max(this.shakeTime, 0.10);
+              this.shakeAmp = Math.max(this.shakeAmp, 4.5);
+            }
           }
-          if (window.SoundEngine) window.SoundEngine.playShot(ev.style, ev.crit);
+          if (playAudio && window.SoundEngine) window.SoundEngine.playShot(ev.style, ev.crit);
         } else if (ev.kind === "chain" && ev.points && ev.points.length >= 2) {
-          // Volumetric Jagged 3D Chain Lightning Segments!
           const col = new THREE.Color(ev.color || "#38bdf8").getHex();
           const boltGroup = new THREE.Group();
           for (let j = 0; j < ev.points.length - 1; j++) {
-            const a = new THREE.Vector3(ev.points[j][0], 18, ev.points[j][1]);
-            const b = new THREE.Vector3(ev.points[j + 1][0], 18, ev.points[j + 1][1]);
+            const a = new THREE.Vector3(ox + ev.points[j][0], 18, oz + ev.points[j][1]);
+            const b = new THREE.Vector3(ox + ev.points[j + 1][0], 18, oz + ev.points[j + 1][1]);
             const mid = new THREE.Vector3(
               (a.x + b.x) * 0.5 + (Math.random() - 0.5) * 20,
               26 + Math.random() * 14,
@@ -1980,31 +2370,39 @@
             );
             boltGroup.add(this._createVolumetricSegment(a, mid, 1.7, col, 0.96));
             boltGroup.add(this._createVolumetricSegment(mid, b, 1.7, col, 0.96));
-            this._spawn3DBurst(b.x, 18, b.z, col, 3, 65);
+            this._spawn3DBurst(b.x, 18, b.z, col, 2, 65);
           }
           this.fxGroup.add(boltGroup);
           this.chains.push({ mesh: boltGroup, t: 0, dur: 0.24 });
         } else if (ev.kind === "upgrade") {
           const col = new THREE.Color(ev.color || "#facc15").getHex();
-          this._spawnShockwaveRing(ev.x, TERRACE_H + 4, ev.y, 48, col, 0.42);
-          this._spawn3DBurst(ev.x, TERRACE_H + 22, ev.y, 0xfacc15, 16, 125);
-          this.flashLight.color.setHex(col);
-          this.flashLight.position.set(ev.x, 48, ev.y);
-          this.flashLight.intensity = 3.2;
+          const wx = ox + ev.x;
+          const wz = oz + ev.y;
+          this._spawnShockwaveRing(wx, TERRACE_H + 4, wz, 48, col, 0.42);
+          this._spawn3DBurst(wx, TERRACE_H + 22, wz, 0xfacc15, multi ? 8 : 16, 125);
+          if (playAudio) {
+            this.flashLight.color.setHex(col);
+            this.flashLight.position.set(wx, 48, wz);
+            this.flashLight.intensity = 3.2;
+          }
         } else if (ev.kind === "gold" || ev.kind === "crit" || ev.kind === "text" || ev.kind === "leak") {
-          this.floats.push({
-            wx: ev.x + (Math.random() - 0.5) * 14,
-            wy: ev.kind === "crit" ? 30 : 22,
-            wz: ev.y,
-            text: ev.text,
-            color: ev.color,
-            big: ev.kind === "crit" || ev.kind === "leak",
-            t: 0,
-            dur: ev.kind === "crit" ? 0.72 : 0.88,
-          });
+          const wx = ox + ev.x;
+          const wz = oz + ev.y;
+          if (this.floats.length < 180) {
+            this.floats.push({
+              wx: wx + (Math.random() - 0.5) * 14,
+              wy: ev.kind === "crit" ? 30 : 22,
+              wz,
+              text: ev.text,
+              color: ev.color,
+              big: ev.kind === "crit" || ev.kind === "leak",
+              t: 0,
+              dur: ev.kind === "crit" ? 0.72 : 0.88,
+            });
+          }
           if (ev.kind === "gold") {
-            this._spawn3DBurst(ev.x, 14, ev.y, 0xfacc15, 5, 75);
-          } else if (ev.kind === "leak") {
+            this._spawn3DBurst(wx, 14, wz, 0xfacc15, multi ? 2 : 5, 75);
+          } else if (ev.kind === "leak" && isMine) {
             this.leakFlash = 0.5;
             this.shakeTime = 0.22;
             this.shakeAmp = 8.5;
@@ -2053,22 +2451,37 @@
     }
 
     // =========================================================================
-    // Main 60 FPS Render Loop (3D WebGL2 Scene + Synced 2D Tactical Overlay)
+    // Main 60 FPS Render Loop (Unified All-Players 3D Scene + Synced 2D HUD!)
     // =========================================================================
-    render(lane, uiState, dtSec) {
+    render(lanesOrLane, uiState, dtSec, meta = null) {
       const now = performance.now();
+      const lanes = Array.isArray(lanesOrLane) ? lanesOrLane : lanesOrLane ? [lanesOrLane] : [];
+      const ownLane = (meta && meta.ownLane) || lanes[0] || null;
+      const standings = (meta && meta.standings) || [];
+      const myPid = meta ? meta.myPid : ownLane ? ownLane.player_id : null;
+      const buildersById = (meta && meta.buildersById) || null;
 
-      // Update camera shake
+      // Smooth camera glide (when clicking a player card, Space, or Overview!) + shake
+      let camDirty = false;
+      const glideAlpha = Math.min(1, dtSec * 9.5);
+      if (this.camTarget.distanceToSquared(this.camGoal) > 0.25) {
+        this.camTarget.lerp(this.camGoal, glideAlpha);
+        camDirty = true;
+      }
+      if (Math.abs(this.camZoom - this.camZoomGoal) > 0.002) {
+        this.camZoom += (this.camZoomGoal - this.camZoom) * glideAlpha;
+        camDirty = true;
+      }
       if (this.shakeTime > 0) {
         this.shakeTime = Math.max(0, this.shakeTime - dtSec);
-        this._updateCamera();
+        camDirty = true;
       }
+      if (camDirty) this._updateCamera();
 
       // Animate torches, portals, crossroads, snow, and explosion flash decay
       if (this.flashLight.intensity > 0.02) {
         this.flashLight.intensity = Math.max(0, this.flashLight.intensity - dtSec * 12);
       }
-      // Orient all HD-2D Pixel-Art Map Scenery Props (pines, watchtowers, portals, altar, braziers) toward camera!
       const camPos = this.camera.position;
       for (const pb of this.propBillboards) {
         pb.holder.rotation.y = Math.atan2(camPos.x - pb.x, camPos.z - pb.z);
@@ -2076,12 +2489,12 @@
       }
       for (const t of this.torchLights) {
         const fl = 1 + 0.14 * Math.sin(now * 0.015 + t.phase);
-        t.light.intensity = 1.45 * fl;
+        if (t.light) t.light.intensity = 1.45 * fl;
         if (!t.isSprite) t.flame.scale.set(1, fl, 1);
       }
       for (const p of this.portalObjects) {
         if (p.kind === "spawn") {
-          p.light.intensity = 2.1 + 0.5 * Math.sin(now * 0.008);
+          if (p.light) p.light.intensity = 2.1 + 0.5 * Math.sin(now * 0.008);
         } else {
           p.mesh.position.y = (p.baseY || 37) + Math.sin(now * 0.004) * 2.6;
           if (p.halo) p.halo.rotation.z = -now * 0.0025;
@@ -2092,12 +2505,12 @@
       }
       this._updateSnow(dtSec);
 
-      // Sync 3D Towers, Creeps & Helpers
+      // Sync ALL players' 3D Towers, Creeps & Helpers on ONE unified world!
       let hoveredCreep = null;
-      if (lane) {
-        this._syncTowers3D(lane, dtSec, now);
-        hoveredCreep = this._syncCreeps3D(lane, uiState, now);
-        this._syncHelpers3D(lane, uiState);
+      if (lanes.length) {
+        this._syncTowers3D(lanes, myPid, dtSec, now);
+        hoveredCreep = this._syncCreeps3D(lanes, uiState, now);
+        this._syncHelpers3D(lanes, ownLane, myPid, uiState);
       } else {
         this.hoverBox.visible = false;
         this.rangeCircle.visible = false;
@@ -2109,199 +2522,222 @@
       // Update 3D FX
       this._update3DFx(dtSec);
 
-      // 1. Render Full 3D PBR Scene!
+      // 1. Render Full Unified 3D PBR Scene!
       this.renderer.render(this.scene, this.camera);
 
-      // 2. Render Crisp High-DPI 2D Overlay (HP Bars, Floating Crit/Gold, Coverage Badge, Tooltip!)
-      this._renderHudOverlay(lane, uiState, hoveredCreep, dtSec, now);
+      // 2. Render Crisp High-DPI 2D Overlay (Sector Banners, HP Bars, Floating Gold, Unified Minimap!)
+      this._renderHudOverlay(lanes, ownLane, standings, myPid, buildersById, uiState, hoveredCreep, dtSec, now);
     }
 
     _updateSnow(dt) {
       if (!this.snowPoints) return;
       const pos = this.snowPoints.geometry.attributes.position;
+      const cx = this.camTarget.x;
+      const cz = this.camTarget.z;
+      const span = 1200 * Math.max(1.0, this.camZoom * 0.85);
       for (let i = 0; i < pos.count; i++) {
-        let y = pos.getY(i) - 24 * dt;
         let x = pos.getX(i) + 9 * dt;
-        if (y < 0) {
-          y = 260;
-          x = Math.random() * 1240 - 140;
+        let y = pos.getY(i) - 24 * dt;
+        let z = pos.getZ(i);
+        if (y < 0 || Math.abs(x - cx) > span || Math.abs(z - cz) > span) {
+          y = 240 + Math.random() * 80;
+          x = cx + (Math.random() - 0.5) * span * 1.6;
+          z = cz + (Math.random() - 0.5) * span * 1.4;
         }
-        pos.setXYZ(i, x, y, pos.getZ(i));
+        pos.setXYZ(i, x, y, z);
       }
       pos.needsUpdate = true;
     }
 
-    _syncTowers3D(lane, dt, now) {
+    _syncTowers3D(lanes, myPid, dt, now) {
       const seen = new Set();
-      for (const t of lane.towers) {
-        seen.add(t.id);
-        const sig = `${t.bp_id}|${t.tier}|${t.mastery}`;
-        let rec = this.towerMeshes.get(t.id);
-        if (!rec || rec.sig !== sig) {
-          if (rec) this.scene.remove(rec.group);
-          rec = this._createTower3D(t);
-          rec.sig = sig;
-          this.scene.add(rec.group);
-          this.towerMeshes.set(t.id, rec);
-        }
-        // HD-2D Billboard Facing + Dynamic Pitch Alignment + Directional Left/Right Flip + Idle & Attack Juice!
-        const camPos = this.camera.position;
-        const yaw = Math.atan2(camPos.x - t.x, camPos.z - t.y);
-        rec.billboard.rotation.y = yaw;
-        if (rec.tiltGroup) rec.tiltGroup.rotation.x = -this.camPitch * 0.62;
+      const camPos = this.camera.position;
+      const allowUltLight = this.sectors.length <= 2;
 
-        // Flip pixel-art character smoothly left or right to face the target creep!
-        const ang = t.angle || 0;
-        const screenRightDot = Math.cos(ang) * Math.cos(yaw) - Math.sin(ang) * Math.sin(yaw);
-        if (screenRightDot < -0.08) rec.faceSign = -1;
-        else if (screenRightDot > 0.08) rec.faceSign = 1;
-        const faceSign = rec.faceSign || 1;
-
-        const sz = rec.spriteSize || 44;
-        const phase = now * 0.0055 + t.id * 1.37;
-        const idleBreath = Math.sin(phase) * 0.032; // classic subtle retro RPG sprite breathing!
-
-        if (rec.recoil > 0) {
-          rec.recoil = Math.max(0, rec.recoil - dt * 7.2);
-          const p = 1 - rec.recoil;
-          const wave = Math.sin(p * Math.PI);
-          const isGun = rec.animStyle === "gun";
-
-          // Forward lunge for swords/ki/casters, crisp recoil kickback for guns/cannons/bows!
-          const dist = isGun ? -wave * 3.4 : wave * 6.2;
-          rec.billboard.position.x = Math.cos(ang) * dist;
-          rec.billboard.position.z = Math.sin(ang) * dist;
-
-          // Expressive squash-and-stretch + lean tilt!
-          const sx = sz * (1 + wave * (isGun ? 0.08 : 0.16)) * faceSign;
-          const sy = sz * (1 - wave * 0.07 + idleBreath);
-          rec.spriteMesh.scale.set(sx, sy, 1);
-          rec.spriteMesh.position.y = sy * 0.48 + (isGun ? 0 : wave * 3.2);
-          rec.spritePivot.rotation.z = isGun ? faceSign * wave * 0.14 : -faceSign * wave * 0.24;
-
-          if (rec.muzzleFlash) {
-            rec.muzzleFlash.position.x = faceSign * sz * 0.38;
-            rec.muzzleFlash.visible = rec.recoil > 0.34;
-            rec.muzzleFlash.scale.setScalar(0.75 + rec.recoil * 0.78);
-            rec.muzzleFlash.rotation.z = now * 0.04;
+      for (const lane of lanes) {
+        const pid = lane.player_id;
+        const sec = this.sectorByPid.get(pid);
+        const ox = sec ? sec.ox : 0;
+        const oz = sec ? sec.oz : 0;
+        for (const t of lane.towers) {
+          const key = `${pid}:${t.id}`;
+          seen.add(key);
+          const sig = `${t.bp_id}|${t.tier}|${t.mastery}`;
+          let rec = this.towerMeshes.get(key);
+          if (!rec || rec.sig !== sig) {
+            if (rec) this.scene.remove(rec.group);
+            rec = this._createTower3D(t, ox, oz, allowUltLight || pid === myPid);
+            rec.sig = sig;
+            this.scene.add(rec.group);
+            this.towerMeshes.set(key, rec);
           }
-        } else {
-          rec.billboard.position.x = 0;
-          rec.billboard.position.z = 0;
-          const sy = sz * (1 + idleBreath);
-          rec.spriteMesh.scale.set(sz * faceSign, sy, 1);
-          rec.spriteMesh.position.y = sy * 0.48;
-          rec.spritePivot.rotation.z = 0;
-          if (rec.muzzleFlash) rec.muzzleFlash.visible = false;
+          const wx = ox + t.x;
+          const wz = oz + t.y;
+          const yaw = Math.atan2(camPos.x - wx, camPos.z - wz);
+          rec.billboard.rotation.y = yaw;
+          if (rec.tiltGroup) rec.tiltGroup.rotation.x = -this.camPitch * 0.62;
+
+          const ang = t.angle || 0;
+          const screenRightDot = Math.cos(ang) * Math.cos(yaw) - Math.sin(ang) * Math.sin(yaw);
+          if (screenRightDot < -0.08) rec.faceSign = -1;
+          else if (screenRightDot > 0.08) rec.faceSign = 1;
+          const faceSign = rec.faceSign || 1;
+
+          const sz = rec.spriteSize || 44;
+          const phase = now * 0.0055 + t.id * 1.37;
+          const idleBreath = Math.sin(phase) * 0.032;
+
+          if (rec.recoil > 0) {
+            rec.recoil = Math.max(0, rec.recoil - dt * 7.2);
+            const p = 1 - rec.recoil;
+            const wave = Math.sin(p * Math.PI);
+            const isGun = rec.animStyle === "gun";
+
+            const dist = isGun ? -wave * 3.4 : wave * 6.2;
+            rec.billboard.position.x = Math.cos(ang) * dist;
+            rec.billboard.position.z = Math.sin(ang) * dist;
+
+            const sx = sz * (1 + wave * (isGun ? 0.08 : 0.16)) * faceSign;
+            const sy = sz * (1 - wave * 0.07 + idleBreath);
+            rec.spriteMesh.scale.set(sx, sy, 1);
+            rec.spriteMesh.position.y = sy * 0.48 + (isGun ? 0 : wave * 3.2);
+            rec.spritePivot.rotation.z = isGun ? faceSign * wave * 0.14 : -faceSign * wave * 0.24;
+
+            if (rec.muzzleFlash) {
+              rec.muzzleFlash.position.x = faceSign * sz * 0.38;
+              rec.muzzleFlash.visible = rec.recoil > 0.34;
+              rec.muzzleFlash.scale.setScalar(0.75 + rec.recoil * 0.78);
+              rec.muzzleFlash.rotation.z = now * 0.04;
+            }
+          } else {
+            rec.billboard.position.x = 0;
+            rec.billboard.position.z = 0;
+            const sy = sz * (1 + idleBreath);
+            rec.spriteMesh.scale.set(sz * faceSign, sy, 1);
+            rec.spriteMesh.position.y = sy * 0.48;
+            rec.spritePivot.rotation.z = 0;
+            if (rec.muzzleFlash) rec.muzzleFlash.visible = false;
+          }
+          for (const ap of rec.animParts || []) {
+            if (ap.kind === "spinY") ap.mesh.rotation.y += dt * ap.speed;
+            else if (ap.kind === "bob") ap.mesh.position.y = ap.baseY + Math.sin(now * 0.005 + t.id) * ap.amp;
+          }
+          if (t.mastery > 0) rec.masteryGroup.rotation.y = now * 0.0025;
+          if (rec.ultHalo) rec.ultHalo.rotation.z = now * 0.002;
         }
-        // Animate faction-specific pedestal sculptures (orbiting spheres, gears, floating crystals!)
-        for (const ap of rec.animParts || []) {
-          if (ap.kind === "spinY") ap.mesh.rotation.y += dt * ap.speed;
-          else if (ap.kind === "bob") ap.mesh.position.y = ap.baseY + Math.sin(now * 0.005 + t.id) * ap.amp;
-        }
-        if (t.mastery > 0) rec.masteryGroup.rotation.y = now * 0.0025;
-        if (rec.ultHalo) rec.ultHalo.rotation.z = now * 0.002;
       }
-      for (const [tid, rec] of this.towerMeshes.entries()) {
-        if (!seen.has(tid)) {
+      for (const [key, rec] of this.towerMeshes.entries()) {
+        if (!seen.has(key)) {
           this.scene.remove(rec.group);
-          this.towerMeshes.delete(tid);
+          this.towerMeshes.delete(key);
         }
       }
     }
 
-    _syncCreeps3D(lane, uiState, now) {
+    _syncCreeps3D(lanes, uiState, now) {
       const elapsedSinceSnap = this.paused ? 0 : Math.min(0.14, (now - this.lastSnapTime) / 1000) * this.simSpeed;
       const seen = new Set();
       let hovered = null;
       let bestDist = 30;
+      const camPos = this.camera.position;
 
-      for (const c of lane.creeps) {
-        seen.add(c.id);
-        let rec = this.creepMeshes.get(c.id);
-        if (!rec) {
-          rec = this._createCreep3D(c);
-          this.scene.add(rec.group);
-          this.creepMeshes.set(c.id, rec);
-        }
-        const interpDist = c.stun ? c.dist : c.dist + c.spd * elapsedSinceSnap;
-        const [ix, iz, ang] = this.poseAlongPath(interpDist);
-        c._rx = ix;
-        c._ry = iz;
-        const baseY = rec.isAir ? 36 + Math.sin(now * 0.008 + c.id) * 4.5 : 0;
-        const bob = rec.isAir || c.stun ? 0 : Math.abs(Math.sin(now * 0.016 + c.id)) * 3.2;
+      for (const lane of lanes) {
+        const pid = lane.player_id;
+        const sec = this.sectorByPid.get(pid);
+        const ox = sec ? sec.ox : 0;
+        const oz = sec ? sec.oz : 0;
 
-        // HD-2D Billboard Facing + Directional Left/Right Marching Flip!
-        const camPos = this.camera.position;
-        const yaw = Math.atan2(camPos.x - ix, camPos.z - iz);
-        rec.group.position.set(ix, 0, iz);
-        rec.bodyGroup.position.y = baseY + bob;
-        rec.bodyGroup.rotation.y = yaw;
-        if (rec.tiltGroup) rec.tiltGroup.rotation.x = -this.camPitch * 0.60;
+        for (const c of lane.creeps) {
+          const key = `${pid}:${c.id}`;
+          seen.add(key);
+          let rec = this.creepMeshes.get(key);
+          if (!rec) {
+            rec = this._createCreep3D(c);
+            this.scene.add(rec.group);
+            this.creepMeshes.set(key, rec);
+          }
+          const interpDist = c.stun ? c.dist : c.dist + c.spd * elapsedSinceSnap;
+          const [lx, lz, ang] = this.poseAlongPath(interpDist);
+          const wx = ox + lx;
+          const wz = oz + lz;
+          c._rx = wx;
+          c._ry = wz;
+          c._pid = pid;
+          const baseY = rec.isAir ? 36 + Math.sin(now * 0.008 + c.id) * 4.5 : 0;
+          const bob = rec.isAir || c.stun ? 0 : Math.abs(Math.sin(now * 0.016 + c.id)) * 3.2;
 
-        const screenRightDot = Math.cos(ang) * Math.cos(yaw) - Math.sin(ang) * Math.sin(yaw);
-        if (screenRightDot < -0.08) rec.faceSign = -1;
-        else if (screenRightDot > 0.08) rec.faceSign = 1;
-        const faceSign = rec.faceSign || 1;
-        const sz = rec.spriteSize || 38;
-        const hopSquash = c.stun ? 1.0 : 1 + Math.sin(now * 0.016 + c.id) * 0.04;
-        rec.spriteMesh.scale.set(sz * faceSign, sz * hopSquash, 1);
-        rec.spriteMesh.position.y = sz * hopSquash * 0.48;
+          const yaw = Math.atan2(camPos.x - wx, camPos.z - wz);
+          rec.group.position.set(wx, 0, wz);
+          rec.bodyGroup.position.y = baseY + bob;
+          rec.bodyGroup.rotation.y = yaw;
+          if (rec.tiltGroup) rec.tiltGroup.rotation.x = -this.camPitch * 0.60;
 
-        // White tactile hit-flash + icy slow tint on HD-2D pixel-art monsters!
-        if (rec.hitFlash > 0) {
-          rec.hitFlash = Math.max(0, rec.hitFlash - 0.016);
-          rec.flashMesh.visible = rec.hitFlash > 0;
-          rec.flashMesh.scale.set(sz * 1.06 * faceSign, sz * 1.06 * hopSquash, 1);
-          rec.flashMesh.position.y = sz * hopSquash * 0.48;
-          rec.flashMat.opacity = Math.min(0.92, rec.hitFlash * 11);
-        } else if (rec.flashMesh) {
-          rec.flashMesh.visible = false;
-        }
-        rec.bodyMat.color.setHex(c.slow ? 0x7dd3fc : 0xffffff);
+          const screenRightDot = Math.cos(ang) * Math.cos(yaw) - Math.sin(ang) * Math.sin(yaw);
+          if (screenRightDot < -0.08) rec.faceSign = -1;
+          else if (screenRightDot > 0.08) rec.faceSign = 1;
+          const faceSign = rec.faceSign || 1;
+          const sz = rec.spriteSize || 38;
+          const hopSquash = c.stun ? 1.0 : 1 + Math.sin(now * 0.016 + c.id) * 0.04;
+          rec.spriteMesh.scale.set(sz * faceSign, sz * hopSquash, 1);
+          rec.spriteMesh.position.y = sz * hopSquash * 0.48;
 
-        rec.slowMesh.visible = !!c.slow;
-        rec.shredRing.visible = !!c.shred;
-        rec.stunGroup.visible = !!c.stun;
-        if (c.stun) rec.stunGroup.rotation.y = now * 0.008;
+          if (rec.hitFlash > 0) {
+            rec.hitFlash = Math.max(0, rec.hitFlash - 0.016);
+            rec.flashMesh.visible = rec.hitFlash > 0;
+            rec.flashMesh.scale.set(sz * 1.06 * faceSign, sz * 1.06 * hopSquash, 1);
+            rec.flashMesh.position.y = sz * hopSquash * 0.48;
+            rec.flashMat.opacity = Math.min(0.92, rec.hitFlash * 11);
+          } else if (rec.flashMesh) {
+            rec.flashMesh.visible = false;
+          }
+          rec.bodyMat.color.setHex(c.slow ? 0x7dd3fc : 0xffffff);
 
-        // Project 3D center for crisp 2D HP bars & mouse hover detection!
-        const headY = baseY + sz * 0.94;
-        const [sx, sy] = this.projectToScreen(ix, headY, iz);
-        const [cx2, cy2] = this.projectToScreen(ix, baseY + sz * 0.45, iz);
-        c._sx = sx;
-        c._sy = sy;
-        c._cx = cx2;
-        c._cy = cy2;
+          rec.slowMesh.visible = !!c.slow;
+          rec.shredRing.visible = !!c.shred;
+          rec.stunGroup.visible = !!c.stun;
+          if (c.stun) rec.stunGroup.rotation.y = now * 0.008;
 
-        if (uiState.hoverScreen) {
-          const d = Math.hypot(uiState.hoverScreen.x - cx2, uiState.hoverScreen.y - cy2);
-          if (d < bestDist) {
-            bestDist = d;
-            hovered = c;
+          const headY = baseY + sz * 0.94;
+          const [sx, sy, szNdc] = this.projectToScreen(wx, headY, wz);
+          const [cx2, cy2] = this.projectToScreen(wx, baseY + sz * 0.45, wz);
+          c._sx = sx;
+          c._sy = sy;
+          c._szNdc = szNdc;
+          c._cx = cx2;
+          c._cy = cy2;
+
+          if (uiState.hoverScreen && szNdc < 1) {
+            const d = Math.hypot(uiState.hoverScreen.x - cx2, uiState.hoverScreen.y - cy2);
+            if (d < bestDist) {
+              bestDist = d;
+              hovered = c;
+            }
           }
         }
       }
 
-      for (const [cid, rec] of this.creepMeshes.entries()) {
-        if (!seen.has(cid)) {
+      for (const [key, rec] of this.creepMeshes.entries()) {
+        if (!seen.has(key)) {
           this.scene.remove(rec.group);
-          this.creepMeshes.delete(cid);
+          this.creepMeshes.delete(key);
         }
       }
       return hovered;
     }
 
-    _syncHelpers3D(lane, uiState) {
+    _syncHelpers3D(lanes, ownLane, myPid, uiState) {
       const ts = this.tileSize;
-      // Build ghost tile + range ring
-      if (uiState.isOwnLane && uiState.buildBlueprint && uiState.hoverTile) {
+      // Build ghost tile + range ring strictly on YOUR own sector!
+      if (ownLane && ownLane.alive && uiState.buildBlueprint && uiState.hoverTile && uiState.hoverTile.playerId === myPid) {
+        const sec = this.sectorByPid.get(myPid);
+        const ox = sec ? sec.ox : 0;
+        const oz = sec ? sec.oz : 0;
         const bp = uiState.buildBlueprint;
         const { col, row } = uiState.hoverTile;
-        const occupied = lane.towers.some((t) => t.col === col && t.row === row);
-        const valid = this.isBuildable(col, row) && !occupied && lane.gold >= bp.cost && lane.lumber >= bp.lumber_cost;
-        const cx = col * ts + ts * 0.5;
-        const cz = row * ts + ts * 0.5;
+        const occupied = ownLane.towers.some((t) => t.col === col && t.row === row);
+        const valid = this.isBuildable(col, row) && !occupied && ownLane.gold >= bp.cost && ownLane.lumber >= bp.lumber_cost;
+        const cx = ox + col * ts + ts * 0.5;
+        const cz = oz + row * ts + ts * 0.5;
 
         this.hoverBox.visible = col >= 0 && col < this.cols && row >= 0 && row < this.rows;
         this.hoverBox.position.set(cx, TERRACE_H + 2, cz);
@@ -2330,25 +2766,31 @@
 
       this.hoverBox.visible = false;
 
-      // Selected tower range & aura circle
-      const sel = uiState.selectedTowerId ? lane.towers.find((t) => t.id === uiState.selectedTowerId) : null;
+      // Selected tower range & aura circle (works on BOTH your own towers AND any rival's tower you click!)
+      const selPid = uiState.selectedTowerPid || myPid;
+      const selLane = lanes.find((l) => l.player_id === selPid) || ownLane;
+      const sel = selLane && uiState.selectedTowerId ? selLane.towers.find((t) => t.id === uiState.selectedTowerId) : null;
       if (sel) {
+        const sec = this.sectorByPid.get(selLane.player_id);
+        const wx = (sec ? sec.ox : 0) + sel.x;
+        const wz = (sec ? sec.oz : 0) + sel.y;
+
         this.selectRing.visible = true;
-        this.selectRing.position.set(sel.x, TERRACE_H + 1.8, sel.y);
+        this.selectRing.position.set(wx, TERRACE_H + 1.8, wz);
 
         this.rangeCircle.visible = true;
-        this.rangeCircle.position.set(sel.x, TERRACE_H + 2.2, sel.y);
+        this.rangeCircle.position.set(wx, TERRACE_H + 2.2, wz);
         this.rangeCircle.scale.setScalar(sel.range);
-        this.rangeCircle.material.color.setHex(0xfacc15);
+        this.rangeCircle.material.color.setHex(selLane.player_id === myPid ? 0xfacc15 : 0x38bdf8);
 
         this.rangeDisk.visible = true;
-        this.rangeDisk.position.set(sel.x, TERRACE_H + 1.9, sel.y);
+        this.rangeDisk.position.set(wx, TERRACE_H + 1.9, wz);
         this.rangeDisk.scale.setScalar(sel.range);
-        this.rangeDisk.material.color.setHex(0xfacc15);
+        this.rangeDisk.material.color.setHex(selLane.player_id === myPid ? 0xfacc15 : 0x38bdf8);
 
         if (sel.ability && sel.ability.aura_range) {
           this.auraCircle.visible = true;
-          this.auraCircle.position.set(sel.x, TERRACE_H + 2.3, sel.y);
+          this.auraCircle.position.set(wx, TERRACE_H + 2.3, wz);
           this.auraCircle.scale.setScalar(sel.ability.aura_range);
         } else {
           this.auraCircle.visible = false;
@@ -2458,80 +2900,134 @@
     }
 
     // =========================================================================
-    // Crisp High-DPI 2D Overlay Projected over the 3D Scene
+    // Crisp High-DPI 2D Overlay Projected over the Unified 3D World
     // =========================================================================
-    _renderHudOverlay(lane, uiState, hoveredCreep, dtSec, now) {
+    _renderHudOverlay(lanes, ownLane, standings, myPid, buildersById, uiState, hoveredCreep, dtSec, now) {
       const ctx = this.hudCtx;
       const dpr = this.hudDpr || 1;
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, this.viewW, this.viewH);
 
-      if (!lane) {
+      if (!lanes.length) {
         ctx.restore();
         return;
       }
 
-      // 1. Tower Tier / Mastery tiny crisp badges
-      for (const t of lane.towers) {
-        const badge = t.mastery > 0 ? `+${t.mastery}` : t.tier >= 2 ? ["", "II", "III"][t.tier - 1] : "";
-        if (!badge && !t.is_ultimate) continue;
-        const [sx, sy] = this.projectToScreen(t.x, TERRACE_H + 3, t.y + 14);
-        ctx.fillStyle = t.mastery > 0 ? "#9333ea" : t.is_ultimate ? "#d97706" : t.tier === 3 ? "#ca8a04" : "#1d4ed8";
-        ctx.beginPath();
-        ctx.roundRect(sx - 10, sy - 6, 20, 12, 3);
-        ctx.fill();
-        ctx.fillStyle = "#fff";
-        ctx.font = "bold 8.5px sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(t.is_ultimate && !badge ? "★" : badge, sx, sy + 0.5);
-      }
+      const standingByPid = new Map(standings.map((s) => [s.id, s]));
+      const multi = this.sectors.length > 1;
 
-      // 2. Creep Overhead Warcraft III HP Bars + Focus Crosshair
-      for (const c of lane.creeps) {
-        if (c._sx === undefined) continue;
-        const isFinal = c.traits.includes("final_boss");
-        const isBoss = c.traits.includes("boss") || isFinal;
-        const barW = isFinal ? 56 : isBoss ? 44 : c.bonus ? 38 : 28;
-        const barH = isBoss ? 6 : 4;
-        const bx = c._sx - barW * 0.5;
-        const by = c._sy - 8;
-        const ratio = Math.max(0, Math.min(1, c.hp / Math.max(1, c.max_hp)));
+      // 0. Crisp Floating Sector Territory Nameplates above EVERY player's fortress!
+      if (multi) {
+        for (const lane of lanes) {
+          const sec = this.sectorByPid.get(lane.player_id);
+          if (!sec) continue;
+          const [sx, sy, ndcZ] = this.projectToScreen(sec.cx, TERRACE_H + 34, sec.oz - 12);
+          if (ndcZ >= 1 || sx < -180 || sx > this.viewW + 180 || sy < -60 || sy > this.viewH + 60) continue;
+          const st = standingByPid.get(lane.player_id);
+          const isMe = lane.player_id === myPid;
+          const bIcon = st ? st.builder_icon : buildersById && buildersById[lane.builder_id] ? buildersById[lane.builder_id].icon : "🏰";
+          const rankTxt = st ? `#${st.rank} ` : "";
+          const lifeTxt = lane.alive ? `❤️${lane.lives}` : "💀탈락";
+          const stackTxt = lane.alive && lane.stacked_waves >= 2 ? ` 🔥x${lane.stacked_waves}` : "";
+          const label = `${rankTxt}${bIcon} ${lane.name}${isMe ? " ★내 진영" : ""}  ${lifeTxt} · ${lane.gold}G${stackTxt}`;
 
-        ctx.fillStyle = "rgba(4, 8, 16, 0.88)";
-        ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
-        if (isBoss) {
-          ctx.strokeStyle = "#facc15";
-          ctx.lineWidth = 1;
-          ctx.strokeRect(bx - 1, by - 1, barW + 2, barH + 2);
-        }
-        ctx.fillStyle = ratio > 0.55 ? "#22c55e" : ratio > 0.25 ? "#eab308" : "#ef4444";
-        ctx.fillRect(bx, by, barW * ratio, barH);
-
-        if (isBoss || c.bonus) {
-          ctx.fillStyle = "#fef08a";
-          ctx.font = "bold 9.5px sans-serif";
-          ctx.textAlign = "center";
-          ctx.fillText(c.bonus ? "💰 BONUS" : isFinal ? "👑 FINAL BOSS" : `👹 BOSS W${c.w}`, c._sx, by - 5);
-        }
-
-        // Focus-fire reticle
-        if (lane.focus_creep_id === c.id) {
-          const r = 18 + Math.sin(now * 0.015) * 2;
-          ctx.strokeStyle = "#ef4444";
-          ctx.lineWidth = 2;
+          ctx.font = isMe ? "bold 12px sans-serif" : "bold 11px sans-serif";
+          const tw = ctx.measureText(label).width;
+          const bw = Math.max(128, tw + 22);
+          const bh = 24;
+          ctx.fillStyle = !lane.alive
+            ? "rgba(30, 14, 18, 0.86)"
+            : isMe
+            ? "rgba(15, 29, 54, 0.92)"
+            : "rgba(9, 15, 28, 0.86)";
+          ctx.strokeStyle = !lane.alive ? "#ef4444" : isMe ? "#facc15" : lane.color || "#38bdf8";
+          ctx.lineWidth = isMe ? 2 : 1.4;
           ctx.beginPath();
-          ctx.arc(c._cx, c._cy, r, 0, Math.PI * 2);
+          ctx.roundRect(sx - bw * 0.5, sy - bh * 0.5, bw, bh, 7);
+          ctx.fill();
           ctx.stroke();
+
+          ctx.fillStyle = !lane.alive ? "#fca5a5" : isMe ? "#fef08a" : "#f1f5f9";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, sx, sy + 0.5);
         }
       }
 
-      // 3. Live Strategic Coverage Badge while placing tower!
-      if (uiState.isOwnLane && uiState.buildBlueprint && uiState.hoverTile) {
+      // 1. Tower Tier / Mastery tiny crisp badges across ALL visible sectors
+      for (const lane of lanes) {
+        const sec = this.sectorByPid.get(lane.player_id);
+        const ox = sec ? sec.ox : 0;
+        const oz = sec ? sec.oz : 0;
+        for (const t of lane.towers) {
+          const badge = t.mastery > 0 ? `+${t.mastery}` : t.tier >= 2 ? ["", "II", "III"][t.tier - 1] : "";
+          if (!badge && !t.is_ultimate) continue;
+          const [sx, sy, ndcZ] = this.projectToScreen(ox + t.x, TERRACE_H + 3, oz + t.y + 14);
+          if (ndcZ >= 1 || sx < -24 || sx > this.viewW + 24 || sy < -24 || sy > this.viewH + 24) continue;
+          ctx.fillStyle = t.mastery > 0 ? "#9333ea" : t.is_ultimate ? "#d97706" : t.tier === 3 ? "#ca8a04" : "#1d4ed8";
+          ctx.beginPath();
+          ctx.roundRect(sx - 10, sy - 6, 20, 12, 3);
+          ctx.fill();
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold 8.5px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(t.is_ultimate && !badge ? "★" : badge, sx, sy + 0.5);
+        }
+      }
+
+      // 2. Creep Overhead Warcraft III HP Bars + Focus Crosshair across ALL visible sectors
+      const compactBars = this.camZoom > 1.75;
+      for (const lane of lanes) {
+        for (const c of lane.creeps) {
+          if (c._sx === undefined || c._szNdc >= 1) continue;
+          if (c._sx < -40 || c._sx > this.viewW + 40 || c._sy < -40 || c._sy > this.viewH + 40) continue;
+          const isFinal = c.traits.includes("final_boss");
+          const isBoss = c.traits.includes("boss") || isFinal;
+          const scale = compactBars ? 0.65 : 1.0;
+          const barW = (isFinal ? 56 : isBoss ? 44 : c.bonus ? 38 : 28) * scale;
+          const barH = Math.max(3, (isBoss ? 6 : 4) * scale);
+          const bx = c._sx - barW * 0.5;
+          const by = c._sy - 8 * scale;
+          const ratio = Math.max(0, Math.min(1, c.hp / Math.max(1, c.max_hp)));
+
+          ctx.fillStyle = "rgba(4, 8, 16, 0.88)";
+          ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+          if (isBoss) {
+            ctx.strokeStyle = "#facc15";
+            ctx.lineWidth = 1;
+            ctx.strokeRect(bx - 1, by - 1, barW + 2, barH + 2);
+          }
+          ctx.fillStyle = ratio > 0.55 ? "#22c55e" : ratio > 0.25 ? "#eab308" : "#ef4444";
+          ctx.fillRect(bx, by, barW * ratio, barH);
+
+          if ((isBoss || c.bonus) && !compactBars) {
+            ctx.fillStyle = "#fef08a";
+            ctx.font = "bold 9.5px sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText(c.bonus ? "💰 BONUS" : isFinal ? "👑 FINAL BOSS" : `👹 BOSS W${c.w}`, c._sx, by - 5);
+          }
+
+          if (lane.focus_creep_id === c.id) {
+            const r = (18 + Math.sin(now * 0.015) * 2) * scale;
+            ctx.strokeStyle = "#ef4444";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(c._cx, c._cy, r, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // 3. Live Strategic Coverage Badge while placing tower on YOUR own sector!
+      if (ownLane && ownLane.alive && uiState.buildBlueprint && uiState.hoverTile && uiState.hoverTile.playerId === myPid) {
+        const sec = this.sectorByPid.get(myPid);
+        const ox = sec ? sec.ox : 0;
+        const oz = sec ? sec.oz : 0;
         const bp = uiState.buildBlueprint;
         const { col, row } = uiState.hoverTile;
-        const occupied = lane.towers.some((t) => t.col === col && t.row === row);
+        const occupied = ownLane.towers.some((t) => t.col === col && t.row === row);
         if (this.isBuildable(col, row) && !occupied) {
           const cx = col * this.tileSize + this.tileSize * 0.5;
           const cz = row * this.tileSize + this.tileSize * 0.5;
@@ -2542,7 +3038,7 @@
             const pz = pr * this.tileSize + this.tileSize * 0.5;
             if ((cx - px) * (cx - px) + (cz - pz) * (cz - pz) <= r2) covered++;
           }
-          const [sx, sy] = this.projectToScreen(cx, TERRACE_H + 24, cz);
+          const [sx, sy] = this.projectToScreen(ox + cx, TERRACE_H + 24, oz + cz);
           const isPrime = covered >= 18;
           const isGood = covered >= 11;
           const label = isPrime ? `★ 명당 (${covered}칸)` : isGood ? `요충지 (${covered}칸)` : `외곽 (${covered}칸)`;
@@ -2561,7 +3057,7 @@
         }
       }
 
-      // 4. Floating Crit / Gold / Leak Numbers projected from 3D!
+      // 4. Floating Crit / Gold / Leak Numbers projected from 3D across all sectors!
       for (let i = this.floats.length - 1; i >= 0; i--) {
         const fl = this.floats[i];
         fl.t += dtSec;
@@ -2570,7 +3066,8 @@
           continue;
         }
         const p = fl.t / fl.dur;
-        const [sx, sy] = this.projectToScreen(fl.wx, fl.wy + p * 36, fl.wz);
+        const [sx, sy, ndcZ] = this.projectToScreen(fl.wx, fl.wy + p * 36, fl.wz);
+        if (ndcZ >= 1 || sx < -40 || sx > this.viewW + 40 || sy < -40 || sy > this.viewH + 40) continue;
         ctx.save();
         ctx.globalAlpha = Math.max(0, 1 - Math.pow(p, 1.5));
         ctx.font = fl.big ? "900 14px sans-serif" : "700 11px sans-serif";
@@ -2582,10 +3079,13 @@
         ctx.restore();
       }
 
-      // 5. Stacked Wave / Leak Danger Edge Glow
-      if (lane.stacked_waves >= 2 || this.leakFlash > 0) {
+      // 5. Own-sector Stacked Wave / Leak Danger Edge Glow
+      if ((ownLane && ownLane.stacked_waves >= 2) || this.leakFlash > 0) {
         if (this.leakFlash > 0) this.leakFlash = Math.max(0, this.leakFlash - dtSec);
-        const alpha = Math.max(lane.stacked_waves >= 2 ? 0.24 + 0.16 * Math.sin(now * 0.008) : 0, this.leakFlash * 0.9);
+        const alpha = Math.max(
+          ownLane && ownLane.stacked_waves >= 2 ? 0.22 + 0.14 * Math.sin(now * 0.008) : 0,
+          this.leakFlash * 0.9
+        );
         ctx.strokeStyle = `rgba(239, 68, 68, ${alpha})`;
         ctx.lineWidth = 10;
         ctx.strokeRect(5, 5, this.viewW - 10, this.viewH - 10);
@@ -2627,16 +3127,115 @@
         const trList = (hoveredCreep.traits || []).map((t) => TRAIT_KO[t] || t);
         ctx.fillStyle = "#94a3b8";
         ctx.font = "10.5px sans-serif";
-        ctx.fillText(trList.length ? `특성: ${trList.join(" · ")}` : "클릭 시 🎯 점사 타깃 지정", bx + 10, by + 72);
+        ctx.fillText(
+          trList.length ? `특성: ${trList.join(" · ")}` : hoveredCreep._pid === myPid ? "클릭 시 🎯 점사 타깃 지정" : "관전 중인 라이벌 구역 크립",
+          bx + 10,
+          by + 72
+        );
       }
 
-      // 7. Subtle 3D Camera Controls Hint (bottom-left of 3D stage)
-      ctx.fillStyle = "rgba(203, 213, 225, 0.55)";
+      // 7. Clickable Unified World Radar Minimap (bottom-right of 3D viewport when multi-player!)
+      if (multi && this.viewW >= 540 && this.viewH >= 340) {
+        this._drawUnifiedWorldMinimap(ctx, lanes, myPid);
+      } else {
+        this.minimapRect = null;
+      }
+
+      // 8. Subtle Unified World Camera Controls Hint (bottom-left of 3D stage)
+      ctx.fillStyle = "rgba(203, 213, 225, 0.62)";
       ctx.font = "10.5px sans-serif";
       ctx.textAlign = "left";
-      ctx.fillText("🖱️ 휠: 줌 · Alt+드래그/우클릭드래그: 3D 시점 회전 · [R]: 시점 초기화", 12, this.viewH - 10);
+      ctx.fillText(
+        "🖱️ 좌드래그/WASD/방향키: 맵 이동 · 휠: 줌(전체 전장) · 우클릭드래그: 3D 회전 · [Space]: 내 진영 · [G]: 전체 보기",
+        12,
+        this.viewH - 10
+      );
 
       ctx.restore();
+    }
+
+    _drawUnifiedWorldMinimap(ctx, lanes, myPid) {
+      const aspect = this.worldSpanX / Math.max(1, this.worldSpanZ);
+      const maxW = 176;
+      const maxH = 148;
+      let mw = maxW;
+      let mh = mw / aspect;
+      if (mh > maxH) {
+        mh = maxH;
+        mw = mh * aspect;
+      }
+      const pad = 12;
+      const mx = this.viewW - mw - pad;
+      const my = this.viewH - mh - pad;
+      this.minimapRect = { x: mx, y: my, w: mw, h: mh };
+
+      ctx.fillStyle = "rgba(6, 12, 22, 0.88)";
+      ctx.strokeStyle = "#c9973e";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(mx - 4, my - 4, mw + 8, mh + 8, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      const scaleX = mw / this.worldSpanX;
+      const scaleZ = mh / this.worldSpanZ;
+
+      for (const lane of lanes) {
+        const sec = this.sectorByPid.get(lane.player_id);
+        if (!sec) continue;
+        const sx = mx + (sec.ox - this.worldMinX) * scaleX;
+        const sy = my + (sec.oz - this.worldMinZ) * scaleZ;
+        const sw = this.mapW * scaleX;
+        const sh = this.mapH * scaleZ;
+        const isMe = lane.player_id === myPid;
+
+        ctx.fillStyle = lane.alive ? "rgba(20, 34, 52, 0.92)" : "rgba(38, 16, 20, 0.82)";
+        ctx.fillRect(sx, sy, sw, sh);
+        ctx.strokeStyle = isMe ? "#facc15" : lane.color || "#38bdf8";
+        ctx.lineWidth = isMe ? 1.5 : 1.0;
+        ctx.strokeRect(sx, sy, sw, sh);
+
+        // Track polyline
+        if (this.waypointsPx.length >= 2) {
+          ctx.strokeStyle = "#3b4f69";
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(sx + this.waypointsPx[0][0] * scaleX, sy + this.waypointsPx[0][1] * scaleZ);
+          for (let i = 1; i < this.waypointsPx.length; i++) {
+            ctx.lineTo(sx + this.waypointsPx[i][0] * scaleX, sy + this.waypointsPx[i][1] * scaleZ);
+          }
+          ctx.stroke();
+        }
+
+        // Towers
+        ctx.fillStyle = lane.color || "#38bdf8";
+        for (const t of lane.towers) {
+          const px = sx + t.x * scaleX;
+          const py = sy + t.y * scaleZ;
+          ctx.fillRect(px - 1, py - 1, 2.2, 2.2);
+        }
+        // Creeps
+        for (const c of lane.creeps) {
+          const px = sx + ((c._rx !== undefined ? c._rx - sec.ox : c.x) * scaleX);
+          const py = sy + ((c._ry !== undefined ? c._ry - sec.oz : c.y) * scaleZ);
+          ctx.fillStyle = c.bonus ? "#facc15" : c.traits.includes("boss") || c.traits.includes("final_boss") ? "#fb923c" : "#ef4444";
+          ctx.fillRect(px - 1, py - 1, 2, 2);
+        }
+      }
+
+      // Live Camera Viewport Indicator Box (shows exactly where on the unified map you're looking!)
+      const viewWorldW = Math.min(this.worldSpanX, this.mapW * 1.12 * this.camZoom);
+      const viewWorldH = Math.min(this.worldSpanZ, this.mapH * 1.04 * this.camZoom);
+      const vx = mx + (this.camTarget.x - viewWorldW * 0.5 - this.worldMinX) * scaleX;
+      const vy = my + (this.camTarget.z - viewWorldH * 0.5 - this.worldMinZ) * scaleZ;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(
+        Math.max(mx, vx),
+        Math.max(my, vy),
+        Math.min(mw, viewWorldW * scaleX),
+        Math.min(mh, viewWorldH * scaleZ)
+      );
     }
 
     /** Crisp 2D Live Radar Mini-Map for Left Standings Panel */

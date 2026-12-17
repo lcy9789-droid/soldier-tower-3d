@@ -375,7 +375,8 @@
             </div>
             <canvas class="mini-canvas" width="78" height="54"></canvas>`;
         }
-        const isViewing = s.id === state.view_player_id;
+        const focusPid = renderer && renderer.getCameraFocusPlayerId ? renderer.getCameraFocusPlayerId() : state.view_player_id;
+        const isViewing = s.id === focusPid;
         const isMe = s.id === myId;
         const stackBadge =
           s.alive && s.stacked_waves >= 2 ? `<span class="stack-pill">🔥 x${s.stacked_waves}중첩</span>` : "";
@@ -404,20 +405,15 @@
     },
 
     renderCommandDock(state, myId, catalog, uiState, callbacks) {
-      const lane = state.view_lane;
-      if (!lane) return;
-      const isOwn = lane.player_id === myId && lane.alive;
+      const lanes = state.lanes && state.lanes.length ? state.lanes : state.view_lane ? [state.view_lane] : [];
+      const ownLane = lanes.find((l) => l.player_id === myId) || state.view_lane;
+      if (!ownLane) return;
+      const isOwn = ownLane.player_id === myId && ownLane.alive;
 
-      // Spectator Banner
-      const specBanner = document.getElementById("spectator-banner");
-      if (lane.player_id !== myId) {
-        specBanner.classList.remove("hidden");
-        document.getElementById("spectator-target-name").textContent = `${lane.name} (${lane.builder.name})`;
-      } else {
-        specBanner.classList.add("hidden");
-      }
+      // Always keep YOUR OWN resources, lumber upgrades & build bar active even while panning over rivals!
+      const lane = ownLane;
 
-      // Resources (always show watched lane's resources, highlight when own)
+      // Resources
       document.getElementById("hud-gold").textContent = fmtNum(lane.gold);
       const goldSub = document.getElementById("hud-gold-sub");
       if (goldSub) goldSub.textContent = `환급 ${lane.sell_refund_pct || 80}%`;
@@ -448,8 +444,8 @@
       bonusBtn.classList.toggle("ready", isOwn && lane.bonus_ready);
       bonusStatus.textContent = lane.bonus_ready ? "소환 가능!" : `W${lane.bonus_next_wave} 가능`;
 
-      // Builder Tower Bar (1..6) — rebuild buttons ONLY when builder changes so clicks never miss!
-      const builder = lane.builder;
+      // Builder Tower Bar (1..6)
+      const builder = lane.builder || catalog.builders.find((b) => b.id === lane.builder_id) || catalog.builders[0];
       const traitChip = builder.trait
         ? ` <span class="trait-hud-chip" title="${escapeHtml(builder.trait.summary)}">★ ${escapeHtml(builder.trait.name)}</span>`
         : "";
@@ -508,8 +504,11 @@
         btn.disabled = !isOwn;
       });
 
-      // Selected Tower Inspector
-      this.renderInspector(lane, isOwn, catalog, uiState.selectedTowerId, callbacks);
+      // Selected Tower Inspector (supports inspecting BOTH own towers and any rival's tower on the unified map!)
+      const selPid = uiState.selectedTowerPid || ownLane.player_id;
+      const inspLane = lanes.find((l) => l.player_id === selPid) || ownLane;
+      const inspIsOwn = inspLane.player_id === myId && inspLane.alive;
+      this.renderInspector(inspLane, inspIsOwn, catalog, uiState.selectedTowerId, callbacks);
     },
 
     renderInspector(lane, isOwn, catalog, selectedTowerId, callbacks) {
@@ -552,7 +551,7 @@
 
       const up = t.next_upgrade;
       const canUp = !!(isOwn && up && lane.gold >= up.gold_cost && lane.lumber >= up.lumber_cost);
-      const sig = `${t.id}|${t.tier}|${t.mastery}|${t.damage}|${t.attack_speed}|${t.kills}|${t.target_mode}|${canUp}|${isOwn}`;
+      const sig = `${lane.player_id}|${t.id}|${t.tier}|${t.mastery}|${t.damage}|${t.attack_speed}|${t.kills}|${t.target_mode}|${canUp}|${isOwn}`;
       if (box.dataset.sig === sig) return;
       box.dataset.sig = sig;
 
@@ -564,7 +563,9 @@
           ? ` <span style="color:#4ade80;">(오라 +${Math.round(t.aura_dmg_bonus * 100)}%공/+${Math.round(t.aura_spd_bonus * 100)}%속)</span>`
           : "";
 
-      const upLabel = up
+      const upLabel = !isOwn
+        ? `👁️ ${escapeHtml(lane.name)} 타워 관전 중`
+        : up
         ? `⬆️ 강화 [U] → ${fmtNum(up.damage)}공 (${fmtNum(up.gold_cost)}G${up.lumber_cost ? ` +${up.lumber_cost}🪵` : ""})`
         : "★ 최대 강화 완료";
 
@@ -601,7 +602,7 @@
         </div>
         <div class="insp-actions">
           <button id="btn-insp-upgrade" class="btn btn-xs btn-gold" ${!canUp ? "disabled" : ""}>${upLabel}</button>
-          <button id="btn-insp-sell" class="btn btn-xs btn-danger" ${!isOwn ? "disabled" : ""}>판매 [S] +${fmtNum(t.sell_value)}G</button>
+          <button id="btn-insp-sell" class="btn btn-xs btn-danger" ${!isOwn ? "disabled" : ""}>판매 [X] +${fmtNum(t.sell_value)}G</button>
         </div>`;
     },
 
