@@ -180,6 +180,14 @@ class PlayerState:
     picked_random: bool = False
     ready: bool = False
 
+    # Optional logged-in account rank badge metadata
+    account_id: int | None = None
+    mmr: int = 0
+    tier_id: str = ""
+    tier_name: str = ""
+    tier_icon: str = ""
+    tier_color: str = ""
+
     gold: int = STARTING_GOLD
     lumber: int = 0
     lives: int = DEFAULT_LIVES
@@ -1558,6 +1566,13 @@ class SoldierTDEngine:
                 "leaks": p.leaks,
                 "eliminated_wave": p.eliminated_wave,
                 "finished_game": p.finished_game,
+                "finish_time": round(p.finish_time, 2) if p.finished_game else 0.0,
+                "account_id": p.account_id,
+                "mmr": p.mmr,
+                "tier_id": p.tier_id,
+                "tier_name": p.tier_name,
+                "tier_icon": p.tier_icon,
+                "tier_color": p.tier_color,
                 "mini_creeps": mini_creeps,
                 "mini_towers": mini_towers,
             })

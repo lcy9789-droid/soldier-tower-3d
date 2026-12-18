@@ -65,7 +65,268 @@
     return parts.join(" · ");
   }
 
+  const DIFF_KO = {
+    normal: "입문",
+    classic: "원작 솔타",
+    hell: "🔥 지옥문",
+  };
+
+  function renderTierMini(p) {
+    if (!p || !p.tier_icon) return "";
+    const col = p.tier_color || "#cbd5e1";
+    return `<span class="tier-mini" style="border-color:${col};color:${col};" title="${escapeHtml(p.tier_name || "")} (${p.mmr || 0} MMR)">${p.tier_icon} ${p.mmr || ""}</span>`;
+  }
+
+  function renderTierPillHtml(tier, mmr) {
+    if (!tier) return `<span class="muted-tag">게스트</span>`;
+    const col = tier.color || "#facc15";
+    return `<span class="tier-pill" style="border-color:${col};color:${col};background:${col}1f;">${tier.icon} ${escapeHtml(tier.name)}${mmr !== undefined ? ` ${mmr}` : ""}</span>`;
+  }
+
   const UI = {
+    renderAccountBar(user) {
+      const guestEl = document.getElementById("account-guest-area");
+      const userEl = document.getElementById("account-user-area");
+      const nickInput = document.getElementById("input-nickname");
+      if (!guestEl || !userEl) return;
+      if (!user) {
+        guestEl.classList.remove("hidden");
+        userEl.classList.add("hidden");
+        if (nickInput) nickInput.disabled = false;
+        return;
+      }
+      guestEl.classList.add("hidden");
+      userEl.classList.remove("hidden");
+      const pill = document.getElementById("account-tier-pill");
+      if (pill && user.tier) {
+        const col = user.tier.color || "#facc15";
+        pill.style.borderColor = col;
+        pill.style.color = col;
+        pill.style.background = `${col}22`;
+        pill.textContent = `${user.tier.icon} ${user.tier.name} ${user.mmr} MMR`;
+      }
+      const nm = document.getElementById("account-display-name");
+      if (nm) nm.textContent = user.display_name;
+      if (nickInput) {
+        nickInput.value = user.display_name;
+        nickInput.disabled = true;
+      }
+    },
+
+    renderServerStats(stats) {
+      if (!stats) return;
+      const setTxt = (id, val) => {
+        const el = document.getElementById(id);
+        if (el && val !== undefined) el.textContent = String(val);
+      };
+      setTxt("stat-online", stats.online_count);
+      setTxt("stat-rooms", stats.active_rooms);
+      setTxt("stat-queue", stats.queue_count);
+    },
+
+    renderQueueBox(qData) {
+      const box = document.getElementById("ranked-queue-box");
+      const btn = document.getElementById("btn-ranked-queue");
+      if (!box || !btn) return;
+      const inQ = !!(qData && qData.in_queue);
+      box.classList.toggle("hidden", !inQ);
+      btn.classList.toggle("hidden", inQ);
+      if (!inQ) return;
+      const txt = document.getElementById("queue-status-text");
+      if (txt) {
+        txt.textContent = `8인 랭크 매칭 대기 중 (${qData.queue_count || 1}/8명) · ${qData.queue_countdown || 0}초 후 AI 보충 출발`;
+      }
+      const chips = document.getElementById("queue-player-chips");
+      if (chips) {
+        chips.innerHTML = (qData.queued_names || [])
+          .map((n) => `<span class="queue-chip">⚔️ ${escapeHtml(n)}</span>`)
+          .join("");
+      }
+    },
+
+    renderHomeMiniLeaderboard(data, tab = "rank") {
+      const box = document.getElementById("home-mini-leaderboard");
+      if (!box) return;
+      if (!data) {
+        box.innerHTML = `<div class="empty-state">리더보드를 불러오는 중...</div>`;
+        return;
+      }
+      if (tab === "speedrun") {
+        const rows = (data.speedrun_top || []).slice(0, 5);
+        if (!rows.length) {
+          box.innerHTML = `<div class="empty-state">아직 75R 클리어 기록이 없습니다. 첫 번째 전설이 되어보세요!</div>`;
+          return;
+        }
+        box.innerHTML = rows
+          .map(
+            (r) => `
+            <div class="mini-lb-row">
+              <span class="mini-lb-rank">#${r.rank}</span>
+              <span class="mini-lb-name">
+                <img class="pixel-sprite-lb" src="/assets/sprites/${escapeHtml(r.builder_id)}_t6.png?v=16" alt="" />
+                <strong>${escapeHtml(r.display_name)}</strong>
+                <span class="muted-tag">${escapeHtml(r.builder_name)}</span>
+              </span>
+              <span class="mini-lb-val">⏱️ ${escapeHtml(r.clear_time_label)}</span>
+            </div>`
+          )
+          .join("");
+        return;
+      }
+      const rows = (data.rank_top || []).slice(0, 5);
+      if (!rows.length) {
+        box.innerHTML = `<div class="empty-state">등록된 랭크 지휘관이 없습니다. 회원가입 후 첫 대전을 시작하세요!</div>`;
+        return;
+      }
+      box.innerHTML = rows
+        .map(
+          (u) => `
+          <div class="mini-lb-row">
+            <span class="mini-lb-rank">#${u.rank}</span>
+            <span class="mini-lb-name">
+              ${renderTierPillHtml(u.tier)}
+              <strong>${escapeHtml(u.display_name)}</strong>
+            </span>
+            <span class="mini-lb-val" style="color:${u.tier?.color || "#facc15"};">${u.mmr} MMR</span>
+          </div>`
+        )
+        .join("");
+    },
+
+    renderLeaderboardModal(data, tab = "rank", diff = "all") {
+      const legend = document.getElementById("tier-legend-strip");
+      if (legend && data && data.tiers) {
+        legend.innerHTML = data.tiers
+          .map(
+            (t) =>
+              `<span class="tier-legend-item" style="border-color:${t.color};color:${t.color};">${t.icon} ${escapeHtml(t.name)} ${
+                t.min_mmr === 0 ? `<1000` : `${t.min_mmr}+`
+              }</span>`
+          )
+          .join("");
+      }
+      const filterEl = document.getElementById("lb-diff-filter");
+      if (filterEl) filterEl.classList.toggle("hidden", tab !== "speedrun");
+
+      const wrap = document.getElementById("leaderboard-table-wrap");
+      if (!wrap) return;
+      if (!data) {
+        wrap.innerHTML = `<div class="empty-state">불러오는 중...</div>`;
+        return;
+      }
+      if (tab === "speedrun") {
+        const rows = data.speedrun_top || [];
+        if (!rows.length) {
+          wrap.innerHTML = `<div class="empty-state">해당 난이도에 등록된 75R 최속 클리어 기록이 없습니다.</div>`;
+          return;
+        }
+        wrap.innerHTML = `<table class="matrix-table"><thead><tr>
+          <th>순위</th><th>클리어 타임</th><th>지휘관</th><th>종족</th><th>난이도</th><th>인원</th><th>남은 라이프</th>
+        </tr></thead><tbody>
+        ${rows
+          .map(
+            (r) => `<tr>
+            <td><b>#${r.rank}</b></td>
+            <td style="color:#7dd3fc;font-weight:900;">⏱️ ${escapeHtml(r.clear_time_label)}</td>
+            <td>${renderTierPillHtml(r.tier)} <b>${escapeHtml(r.display_name)}</b></td>
+            <td><img class="pixel-sprite-lb" src="/assets/sprites/${escapeHtml(r.builder_id)}_t6.png?v=16" alt="" /> ${escapeHtml(r.builder_name)}</td>
+            <td>${DIFF_KO[r.difficulty] || r.difficulty}</td>
+            <td>${r.player_count}인</td>
+            <td>❤️ ${r.lives_left}</td>
+          </tr>`
+          )
+          .join("")}
+        </tbody></table>`;
+        return;
+      }
+
+      const rows = data.rank_top || [];
+      if (!rows.length) {
+        wrap.innerHTML = `<div class="empty-state">아직 등록된 랭크 지휘관이 없습니다.</div>`;
+        return;
+      }
+      wrap.innerHTML = `<table class="matrix-table"><thead><tr>
+        <th>순위</th><th>티어</th><th>지휘관</th><th>MMR</th><th>전적 (승률)</th><th>75R 클리어</th><th>최속 75R</th><th>선클리어</th>
+      </tr></thead><tbody>
+      ${rows
+        .map(
+          (u) => `<tr>
+          <td><b>#${u.rank}</b></td>
+          <td>${renderTierPillHtml(u.tier)}</td>
+          <td><b>${escapeHtml(u.display_name)}</b></td>
+          <td style="color:${u.tier?.color || "#facc15"};font-weight:900;">${u.mmr}</td>
+          <td>${u.wins}승 / ${u.games_played}전 (${u.win_rate}%)</td>
+          <td>🏆 ${u.clears_75r}회</td>
+          <td style="color:#7dd3fc;">${escapeHtml(u.best_75r_label)}</td>
+          <td>⚡ ${u.total_first_clears}</td>
+        </tr>`
+        )
+        .join("")}
+      </tbody></table>`;
+    },
+
+    renderProfileModal(data) {
+      const box = document.getElementById("profile-modal-content");
+      if (!box) return;
+      if (!data || !data.user) {
+        box.innerHTML = `<div class="empty-state">로그인 후 전적을 확인할 수 있습니다.</div>`;
+        return;
+      }
+      const u = data.user;
+      const t = u.tier;
+      const nextNote = t.next_mmr
+        ? `다음 티어까지 <b>${t.to_next} MMR</b> (${u.mmr} / ${t.next_mmr})`
+        : `👑 최고 티어 <b>그랜드마스터</b> 달성!`;
+      const hist = data.recent_matches || [];
+      const histHtml = hist.length
+        ? `<table class="matrix-table"><thead><tr>
+            <th>방 제목</th><th>순위</th><th>종족</th><th>난이도</th><th>도달</th><th>MMR 변동</th>
+          </tr></thead><tbody>
+          ${hist
+            .map((h) => {
+              const cls = h.mmr_delta >= 0 ? "mmr-delta-pos" : "mmr-delta-neg";
+              const sign = h.mmr_delta >= 0 ? "+" : "";
+              const waveStr = h.clear_time_label && h.clear_time_label !== "-" ? `🏆 75R (${h.clear_time_label})` : `W${h.highest_wave}`;
+              return `<tr>
+                <td>${escapeHtml(h.room_title)}</td>
+                <td><b>#${h.rank}</b> / ${h.total_players}인</td>
+                <td>${escapeHtml(h.builder_name)}</td>
+                <td>${DIFF_KO[h.difficulty] || h.difficulty}</td>
+                <td>${waveStr}</td>
+                <td class="${cls}">${sign}${h.mmr_delta} (${h.mmr_after})</td>
+              </tr>`;
+            })
+            .join("")}
+          </tbody></table>`
+        : `<div class="empty-state">아직 기록된 대전이 없습니다. 공식 8인 랭크 매칭으로 첫 승리에 도전해 보세요!</div>`;
+
+      box.innerHTML = `
+        <div class="profile-hero">
+          <div style="display:flex;align-items:center;gap:14px;flex:1;min-width:0;">
+            <div class="profile-tier-big">${t.icon}</div>
+            <div style="flex:1;min-width:0;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h3 style="font-size:18px;color:#fff;">${escapeHtml(u.display_name)}</h3>
+                ${renderTierPillHtml(t, u.mmr)}
+                <span class="muted-tag">글로벌 #${u.global_rank || "-"}</span>
+              </div>
+              <div style="font-size:11.5px;color:#cbd5e1;margin-top:4px;">${nextNote}</div>
+              <div class="profile-progress-track">
+                <div class="profile-progress-fill" style="width:${t.progress_pct}%;background:${t.color};"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="profile-stat-grid">
+          <div class="profile-stat-box"><span>통산 전적</span><b>${u.wins}승 / ${u.games_played}전</b></div>
+          <div class="profile-stat-box"><span>승률</span><b style="color:#4ade80;">${u.win_rate}%</b></div>
+          <div class="profile-stat-box"><span>75R 최속 클리어</span><b style="color:#7dd3fc;">${escapeHtml(u.best_75r_label)}</b></div>
+          <div class="profile-stat-box"><span>누적 선클리어</span><b style="color:#facc15;">⚡ ${u.total_first_clears}</b></div>
+        </div>
+        <h4 style="color:#facc15;margin-bottom:6px;font-size:12.5px;">📜 최근 대전 기록 (최대 15전)</h4>
+        ${histHtml}`;
+    },
+
     showScreen(name) {
       document.querySelectorAll(".screen").forEach((el) => el.classList.remove("active"));
       const target = document.getElementById(`screen-${name}`);
@@ -166,6 +427,7 @@
         .map((p) => {
           const hostBadge = p.id === lobbyData.host_id ? `<span class="tag tag-host">HOST</span>` : "";
           const aiBadge = p.is_ai ? `<span class="tag tag-ai">AI·${p.ai_difficulty}</span>` : "";
+          const tierBadge = !p.is_ai ? renderTierMini(p) : "";
           const meMark = p.id === myId ? " (나)" : "";
           const removeBtn =
             isHost && p.is_ai
@@ -174,6 +436,7 @@
           return `
             <div class="roster-row" style="border-left-color:${p.color}">
               <div class="roster-name">
+                ${tierBadge}
                 <span>${escapeHtml(p.name)}${meMark}</span>
                 ${hostBadge}${aiBadge}
               </div>
@@ -409,8 +672,9 @@
 
         card.className = `standing-card ${isViewing ? "viewing" : ""} ${!s.alive ? "dead" : ""} ${s.stacked_waves >= 2 ? "stacked" : ""}`;
         card.style.borderLeftColor = s.color;
+        const tierTiny = !s.is_ai && s.tier_icon ? `<span title="${escapeHtml(s.tier_name)} ${s.mmr}">${s.tier_icon}</span>` : "";
         card.querySelector(".standing-top").innerHTML =
-          `<span>#${s.rank}</span><span>${s.builder_icon}</span><span style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(s.name)}${isMe ? " ★" : ""}</span>`;
+          `<span>#${s.rank}</span><span>${s.builder_icon}</span>${tierTiny}<span style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(s.name)}${isMe ? " ★" : ""}</span>`;
         card.querySelector(".standing-sub").innerHTML = `<span>❤️ ${s.lives}</span>${statusTxt}${stackBadge}`;
         card.querySelector(".standing-stats").innerHTML =
           `<span class="muted">⚡선클 ${s.first_clears}</span><span class="muted">☠️${s.total_kills}</span><span style="color:#facc15;">${fmtNum(s.gold)}G</span>`;
@@ -645,8 +909,34 @@
         <h3>🏆 우승: ${winner ? `${winner.builder_icon} ${escapeHtml(winner.name)}` : "없음"}</h3>
         <p>${escapeHtml(state.win_reason || "대전 종료")}</p>`;
 
+      const mmrBox = document.getElementById("victory-mmr-box");
+      const mmrUpdates = state.mmr_updates || {};
+      const myUpd = myId ? mmrUpdates[myId] : null;
+      if (mmrBox) {
+        if (myUpd) {
+          const sign = myUpd.mmr_delta >= 0 ? "+" : "";
+          const cls = myUpd.mmr_delta >= 0 ? "mmr-delta-pos" : "mmr-delta-neg";
+          const promoHtml = myUpd.promoted
+            ? `<div class="promo-badge">🎉 승급 축하! ${myUpd.tier_before.icon} ${escapeHtml(myUpd.tier_before.name)} → ${myUpd.tier_after.icon} ${escapeHtml(myUpd.tier_after.name)} 달성!</div>`
+            : "";
+          const recHtml = myUpd.new_75r_record
+            ? `<div class="record-badge">⏱️ 75R 최속 클리어 신기록 갱신! (${escapeHtml(myUpd.clear_time_label)})</div>`
+            : "";
+          mmrBox.innerHTML = `
+            ${promoHtml}${recHtml}
+            <div style="font-size:13px;">
+              내 랭크 변동: ${renderTierPillHtml(myUpd.tier_after, myUpd.mmr_after)}
+              <span class="${cls}" style="margin-left:6px;">(${sign}${myUpd.mmr_delta} MMR)</span>
+            </div>`;
+          mmrBox.classList.remove("hidden");
+        } else {
+          mmrBox.innerHTML = `<div class="muted" style="font-size:12px;">🔐 무료 계정으로 로그인하면 <b>브론즈~그랜드마스터 랭크 MMR</b> 및 <b>75R 최속 클리어 리더보드</b>에 공식 기록됩니다!</div>`;
+          mmrBox.classList.remove("hidden");
+        }
+      }
+
       let tbl = `<table class="matrix-table"><thead><tr>
-        <th>순위</th><th>플레이어</th><th>건설자</th><th>최종상태</th><th>선클리어</th><th>총 처치</th><th>총 피해량</th>
+        <th>순위</th><th>플레이어</th><th>티어/변동</th><th>건설자</th><th>최종상태</th><th>선클리어</th><th>총 처치</th><th>총 피해량</th>
       </tr></thead><tbody>`;
       for (const s of state.standings) {
         const st = s.finished_game
@@ -654,9 +944,17 @@
           : s.alive
           ? `❤️ ${s.lives} 생존 (W${state.global_wave})`
           : `💀 W${s.eliminated_wave} 탈락`;
+        const upd = mmrUpdates[s.id];
+        let tierCell = s.is_ai ? `<span class="muted-tag">AI·${s.ai_difficulty}</span>` : renderTierMini(s) || `<span class="muted-tag">게스트</span>`;
+        if (upd) {
+          const sign = upd.mmr_delta >= 0 ? "+" : "";
+          const cls = upd.mmr_delta >= 0 ? "mmr-delta-pos" : "mmr-delta-neg";
+          tierCell = `${renderTierPillHtml(upd.tier_after, upd.mmr_after)} <span class="${cls}">${sign}${upd.mmr_delta}</span>`;
+        }
         tbl += `<tr>
           <td><b>#${s.rank}</b></td>
           <td style="color:${s.color};font-weight:700;">${escapeHtml(s.name)}</td>
+          <td>${tierCell}</td>
           <td>${s.builder_icon} ${escapeHtml(s.builder_name)}</td>
           <td>${st}</td>
           <td>⚡ ${s.first_clears}</td>

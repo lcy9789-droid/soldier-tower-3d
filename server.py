@@ -23,7 +23,9 @@ import struct
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
+from game.accounts import RANK_TIERS, AccountStore
 from game.builders import REGULAR_BUILDERS, serialize_all_builders
 from game.constants import (
     ARMOR_LABELS_KO,
@@ -77,6 +79,9 @@ class WSClient:
         self.writer = writer
         self.closed = False
         self.name = f"Commander_{client_id[-4:]}"
+        self.user_id: int | None = None
+        self.user_profile: dict[str, Any] | None = None
+        self.in_queue: bool = False
         self.room_id: str | None = None
         self.view_player_id: str | None = None
         self._send_lock = asyncio.Lock()
@@ -190,7 +195,15 @@ class WSClient:
 # Multiplayer Game Room
 # =============================================================================
 class GameRoom:
-    def __init__(self, room_id: str, title: str, host_id: str, config: GameConfig | None = None):
+    def __init__(
+        self,
+        room_id: str,
+        title: str,
+        host_id: str,
+        config: GameConfig | None = None,
+        is_ranked_queue: bool = False,
+        on_match_finished=None,
+    ):
         self.id = room_id
         self.title = title[:28] or f"솔저타워 #{room_id}"
         self.host_id = host_id
@@ -200,6 +213,10 @@ class GameRoom:
         self.chat_log: list[dict] = []
         self.ai_seq: int = 1
         self.created_at = time.time()
+        self.is_ranked_queue = is_ranked_queue
+        self.results_recorded = False
+        self.mmr_updates: dict[str, dict[str, Any]] = {}
+        self._on_match_finished = on_match_finished
         self._sim_task: asyncio.Task | None = None
 
     def summary(self) -> dict:
@@ -296,9 +313,13 @@ class GameRoom:
 
                 await asyncio.sleep(0.05)
 
-            # Ensure final finished state is delivered cleanly
-            if self.clients and self.engine.status == "finished":
-                await self.broadcast_game_state()
+            # Record ranked MMR & 75R speedrun records once on finish, then deliver final state cleanly
+            if self.engine.status == "finished":
+                if not self.results_recorded and self._on_match_finished:
+                    self.results_recorded = True
+                    await self._on_match_finished(self)
+                if self.clients:
+                    await self.broadcast_game_state()
         except asyncio.CancelledError:
             pass
 
@@ -327,6 +348,8 @@ class GameRoom:
             snap["room_id"] = self.id
             snap["host_id"] = self.host_id
             snap["view_player_id"] = view_pid
+            if self.engine.status == "finished" and self.mmr_updates:
+                snap["mmr_updates"] = self.mmr_updates
             await client.send_json(snap)
 
         self.engine.flush_fx()
@@ -336,11 +359,15 @@ class GameRoom:
 # Main Multiplayer Server
 # =============================================================================
 class SoldierTowerServer:
-    def __init__(self, host: str = "0.0.0.0", port: int = 8765):
+    def __init__(self, host: str = "0.0.0.0", port: int = 8765, db_path: str | Path | None = None):
         self.host = host
         self.port = port
+        self.accounts = AccountStore(db_path=db_path)
         self.clients: dict[str, WSClient] = {}
         self.rooms: dict[str, GameRoom] = {}
+        self.match_queue: list[str] = []
+        self.queue_countdown: int = 0
+        self._queue_task: asyncio.Task | None = None
         self._catalog_cache = self._build_catalog()
 
     def _build_catalog(self) -> dict:
@@ -355,6 +382,7 @@ class SoldierTowerServer:
                 "void_tiles": [list(pt) for pt in sorted(VOID_TILES)],
             },
             "difficulties": DIFFICULTY_MODS,
+            "rank_tiers": list(RANK_TIERS),
             "attack_types": list(ATTACK_TYPES),
             "armor_types": list(ARMOR_TYPES),
             "attack_labels": ATTACK_LABELS_KO,
@@ -368,11 +396,225 @@ class SoldierTowerServer:
     def list_rooms_summary(self) -> list[dict]:
         return [r.summary() for r in sorted(self.rooms.values(), key=lambda x: x.created_at, reverse=True)]
 
+    def _server_stats_payload(self) -> dict:
+        return {
+            "online_count": len(self.clients),
+            "active_rooms": len(self.rooms),
+            "queue_count": len(self.match_queue),
+            "queue_countdown": self.queue_countdown,
+        }
+
     async def broadcast_room_list(self) -> None:
-        payload = {"type": "room_list", "rooms": self.list_rooms_summary()}
+        payload = {"type": "room_list", "rooms": self.list_rooms_summary(), **self._server_stats_payload()}
         for client in list(self.clients.values()):
             if not client.closed and client.room_id is None:
                 await client.send_json(payload)
+
+    async def broadcast_queue_status(self) -> None:
+        stats = self._server_stats_payload()
+        queued_names = [
+            self.clients[cid].name for cid in self.match_queue if cid in self.clients and not self.clients[cid].closed
+        ]
+        for client in list(self.clients.values()):
+            if not client.closed and client.room_id is None:
+                await client.send_json({
+                    "type": "queue_status",
+                    "in_queue": client.in_queue,
+                    "queued_names": queued_names,
+                    **stats,
+                })
+
+    def _apply_account_to_player(self, client: WSClient, player) -> None:
+        prof = client.user_profile
+        if prof:
+            player.account_id = int(prof["id"])
+            player.name = prof["display_name"]
+            player.mmr = int(prof["mmr"])
+            t = prof["tier"]
+            player.tier_id = t["id"]
+            player.tier_name = t["name"]
+            player.tier_icon = t["icon"]
+            player.tier_color = t["color"]
+        else:
+            player.account_id = None
+            player.mmr = 0
+            player.tier_id = ""
+            player.tier_name = ""
+            player.tier_icon = ""
+            player.tier_color = ""
+
+    async def _record_room_results(self, room: GameRoom) -> None:
+        eng = room.engine
+        standings = eng.get_standings()
+        player_accounts: dict[str, int] = {}
+        finish_times: dict[str, float] = {}
+        human_count = 0
+        has_strong_ai = False
+        for pid, p in eng.players.items():
+            if not p.is_ai:
+                human_count += 1
+                if p.account_id:
+                    player_accounts[pid] = p.account_id
+            elif p.ai_difficulty in ("hard", "pro"):
+                has_strong_ai = True
+            if p.finished_game and p.finish_time > 0:
+                finish_times[pid] = p.finish_time
+
+        competitive = room.is_ranked_queue or human_count >= 2 or has_strong_ai
+        updates = self.accounts.record_match_results(
+            room_title=room.title,
+            difficulty=eng.config.difficulty,
+            max_waves=eng.config.max_waves,
+            standings=standings,
+            player_account_ids=player_accounts,
+            finish_times=finish_times,
+            competitive_lobby=competitive,
+        )
+        room.mmr_updates = updates
+
+        # Push refreshed user profile & updated tier badge to every logged-in participant
+        for pid, upd in updates.items():
+            cl = room.clients.get(pid)
+            uid = upd.get("user_id")
+            if not uid:
+                continue
+            fresh = self.accounts.get_user_by_id(uid)
+            if fresh and cl:
+                cl.user_profile = fresh
+                if pid in eng.players:
+                    self._apply_account_to_player(cl, eng.players[pid])
+                await cl.send_json({"type": "auth_ok", "user": fresh})
+
+    async def _join_match_queue(self, client: WSClient) -> None:
+        if client.room_id:
+            await self._leave_room(client)
+        if client.id not in self.match_queue:
+            self.match_queue.append(client.id)
+        client.in_queue = True
+
+        # Prune closed clients
+        self.match_queue = [cid for cid in self.match_queue if cid in self.clients and not self.clients[cid].closed]
+        if len(self.match_queue) >= MAX_PLAYERS:
+            await self._launch_matchmaking_room()
+            return
+
+        if not self._queue_task or self._queue_task.done():
+            self.queue_countdown = 20
+            self._queue_task = asyncio.create_task(self._queue_countdown_loop())
+        await self.broadcast_queue_status()
+
+    async def _leave_match_queue(self, client: WSClient, broadcast: bool = True) -> None:
+        client.in_queue = False
+        if client.id in self.match_queue:
+            self.match_queue.remove(client.id)
+        if not self.match_queue:
+            self.queue_countdown = 0
+            if self._queue_task and not self._queue_task.done():
+                self._queue_task.cancel()
+            self._queue_task = None
+        if broadcast:
+            await self.broadcast_queue_status()
+
+    async def _queue_countdown_loop(self) -> None:
+        try:
+            while self.match_queue and self.queue_countdown > 0:
+                await asyncio.sleep(1.0)
+                self.match_queue = [
+                    cid for cid in self.match_queue if cid in self.clients and not self.clients[cid].closed
+                ]
+                if not self.match_queue:
+                    self.queue_countdown = 0
+                    break
+                if len(self.match_queue) >= MAX_PLAYERS:
+                    await self._launch_matchmaking_room()
+                    return
+                self.queue_countdown -= 1
+                if self.queue_countdown <= 0:
+                    await self._launch_matchmaking_room()
+                    return
+                await self.broadcast_queue_status()
+        except asyncio.CancelledError:
+            pass
+
+    async def _launch_matchmaking_room(self) -> None:
+        if self._queue_task and not self._queue_task.done():
+            cur_task = asyncio.current_task()
+            if cur_task is not self._queue_task:
+                self._queue_task.cancel()
+        self._queue_task = None
+        self.queue_countdown = 0
+
+        batch_ids: list[str] = []
+        while self.match_queue and len(batch_ids) < MAX_PLAYERS:
+            cid = self.match_queue.pop(0)
+            cl = self.clients.get(cid)
+            if cl and not cl.closed and cl.room_id is None:
+                cl.in_queue = False
+                batch_ids.append(cid)
+
+        if not batch_ids:
+            await self.broadcast_queue_status()
+            return
+
+        host_id = batch_ids[0]
+        code = self._gen_room_code()
+        cfg = GameConfig(
+            max_waves=75,
+            starting_lives=20,
+            trigger_delay=5.0,
+            allow_hidden=True,
+            difficulty="classic",
+        )
+        room = GameRoom(
+            code,
+            f"⚡ 공식 8인 랭크 매칭 #{code}",
+            host_id=host_id,
+            config=cfg,
+            is_ranked_queue=True,
+            on_match_finished=self._record_room_results,
+        )
+        self.rooms[code] = room
+
+        for cid in batch_ids:
+            cl = self.clients[cid]
+            room.clients[cid] = cl
+            cl.room_id = code
+            cl.view_player_id = cid
+            p = room.engine.add_player(cid, cl.name, is_ai=False, builder_id="soldier")
+            self._apply_account_to_player(cl, p)
+
+        # Fill remaining slots up to 8P with balanced Normal/Hard/Pro AI rivals for authentic 8P wave pressure!
+        used_names = {p.name for p in room.engine.players.values()}
+        ai_diffs = ("normal", "hard", "hard", "pro", "normal", "hard", "pro")
+        ai_i = 0
+        while len(room.engine.players) < MAX_PLAYERS:
+            ai_id = f"ai_{room.ai_seq}"
+            room.ai_seq += 1
+            avail = [n for n in AI_NAMES if n not in used_names]
+            ai_name = random.choice(avail) if avail else f"랭크봇#{room.ai_seq}[AI]"
+            used_names.add(ai_name)
+            p_ai = room.engine.add_player(
+                ai_id,
+                ai_name,
+                is_ai=True,
+                ai_difficulty=ai_diffs[ai_i % len(ai_diffs)],
+                ai_personality=random.choice(AI_PERSONALITIES),
+                builder_id="random",
+            )
+            p_ai.picked_random = True
+            ai_i += 1
+
+        room.add_chat(
+            "시스템",
+            f"⚡ 공식 8인 랭크 매칭 완료! (유저 {len(batch_ids)}명 + AI {MAX_PLAYERS - len(batch_ids)}명) — 종족 선택 후 게임을 시작하세요!",
+            "#facc15",
+            system=True,
+        )
+        for cid in batch_ids:
+            await self.clients[cid].send_json({"type": "joined_room", "room_id": code, "role": "player", "ranked_queue": True})
+        await room.broadcast_lobby()
+        await self.broadcast_room_list()
+        await self.broadcast_queue_status()
 
     def _gen_room_code(self) -> str:
         alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -400,7 +642,11 @@ class SoldierTowerServer:
                 writer.close()
                 return
             method, target = req_line[0].upper(), req_line[1]
-            path = target.split("?", 1)[0]
+            if "?" in target:
+                path, query_str = target.split("?", 1)
+                query = parse_qs(query_str)
+            else:
+                path, query = target, {}
 
             headers: dict[str, str] = {}
             for line in lines[1:]:
@@ -429,13 +675,80 @@ class SoldierTowerServer:
             await self._handle_ws_session(reader, writer)
             return
 
+        # Helper to extract Bearer token
+        auth_hdr = headers.get("authorization", "")
+        bearer_token = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+
+        # Read optional POST JSON body (capped at 16KB)
+        req_body: dict[str, Any] = {}
+        if method == "POST":
+            try:
+                clen = int(headers.get("content-length", "0"))
+                if clen < 0 or clen > 16384:
+                    await self._send_http(writer, 413, "Payload Too Large", b'{"ok":false,"error":"Payload too large"}', "application/json; charset=utf-8")
+                    return
+                raw_body = await asyncio.wait_for(reader.readexactly(clen), timeout=5.0) if clen > 0 else b"{}"
+                parsed = json.loads(raw_body.decode("utf-8"))
+                if isinstance(parsed, dict):
+                    req_body = parsed
+            except Exception:
+                await self._send_http(writer, 400, "Bad Request", b'{"ok":false,"error":"Invalid JSON"}', "application/json; charset=utf-8")
+                return
+
+        # REST Auth & Leaderboard API endpoints
+        if path == "/api/auth/register" and method == "POST":
+            res = self.accounts.register(
+                req_body.get("username", ""),
+                req_body.get("password", ""),
+                req_body.get("display_name", ""),
+            )
+            body = json.dumps(res, ensure_ascii=False).encode("utf-8")
+            await self._send_http(writer, 200 if res["ok"] else 400, "OK" if res["ok"] else "Bad Request", body, "application/json; charset=utf-8")
+            return
+
+        if path == "/api/auth/login" and method == "POST":
+            res = self.accounts.login(req_body.get("username", ""), req_body.get("password", ""))
+            body = json.dumps(res, ensure_ascii=False).encode("utf-8")
+            await self._send_http(writer, 200 if res["ok"] else 401, "OK" if res["ok"] else "Unauthorized", body, "application/json; charset=utf-8")
+            return
+
+        if path == "/api/auth/logout" and method == "POST":
+            tok = bearer_token or str(req_body.get("token", ""))
+            self.accounts.logout(tok)
+            await self._send_http(writer, 200, "OK", b'{"ok":true}', "application/json; charset=utf-8")
+            return
+
+        if path == "/api/auth/me" and method in ("GET", "HEAD"):
+            user = self.accounts.authenticate(bearer_token)
+            if not user:
+                payload = {"ok": False, "user": None, "recent_matches": []}
+            else:
+                prof = self.accounts.get_profile_with_history(user["id"], limit=15)
+                payload = {"ok": True, "user": prof["user"], "recent_matches": prof["recent_matches"]} if prof else {"ok": False, "user": None, "recent_matches": []}
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            await self._send_http(writer, 200, "OK", body, "application/json; charset=utf-8", head_only=(method == "HEAD"))
+            return
+
+        if path == "/api/leaderboard" and method in ("GET", "HEAD"):
+            diff = (query.get("difficulty", ["all"])[0] or "all").lower()
+            payload = {
+                "ok": True,
+                "tiers": list(RANK_TIERS),
+                "rank_top": self.accounts.get_rank_leaderboard(limit=50),
+                "speedrun_top": self.accounts.get_speedrun_leaderboard(difficulty=diff, limit=50),
+                **self._server_stats_payload(),
+            }
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            await self._send_http(writer, 200, "OK", body, "application/json; charset=utf-8", head_only=(method == "HEAD"))
+            return
+
         # Standard HTTP static / API handling
         if method not in ("GET", "HEAD"):
             await self._send_http(writer, 405, "Method Not Allowed", b"Method Not Allowed")
             return
 
         if path == "/api/health":
-            body = json.dumps({"ok": True, "rooms": len(self.rooms), "clients": len(self.clients)}).encode("utf-8")
+            body = json.dumps({"ok": True, "rooms": len(self.rooms), "clients": len(self.clients), "queue": len(self.match_queue)}).encode("utf-8")
             await self._send_http(writer, 200, "OK", body, "application/json; charset=utf-8", head_only=(method == "HEAD"))
             return
 
@@ -510,7 +823,9 @@ class SoldierTowerServer:
             "client_id": client_id,
             "catalog": self._catalog_cache,
             "rooms": self.list_rooms_summary(),
+            **self._server_stats_payload(),
         })
+        await self.broadcast_room_list()
 
         async def _ws_keepalive() -> None:
             """Send RFC 6455 Ping every 25s so cloud proxies (Render/Cloudflare) never drop idle lobbies."""
@@ -540,8 +855,12 @@ class SoldierTowerServer:
 
     async def _on_disconnect(self, client: WSClient) -> None:
         self.clients.pop(client.id, None)
+        if client.in_queue or client.id in self.match_queue:
+            await self._leave_match_queue(client, broadcast=True)
         if client.room_id:
             await self._leave_room(client)
+        else:
+            await self.broadcast_room_list()
         await client.close()
 
     async def _dispatch_message(self, client: WSClient, msg: dict[str, Any]) -> None:
@@ -551,9 +870,43 @@ class SoldierTowerServer:
             await client.send_json({"type": "pong", "t": msg.get("t", 0)})
             return
 
+        if action == "auth":
+            token = str(msg.get("token", "")).strip()
+            user = self.accounts.authenticate(token) if token else None
+            if user:
+                client.user_id = int(user["id"])
+                client.user_profile = user
+                client.name = user["display_name"]
+            else:
+                client.user_id = None
+                client.user_profile = None
+            room = self.rooms.get(client.room_id or "")
+            if room and client.id in room.engine.players:
+                self._apply_account_to_player(client, room.engine.players[client.id])
+                if room.engine.status == "lobby":
+                    await room.broadcast_lobby()
+            await client.send_json({"type": "auth_ok", "user": user})
+            return
+
+        if action == "join_queue":
+            name = str(msg.get("name", "")).strip()[:18]
+            if name and not client.user_profile:
+                client.name = name
+            await self._join_match_queue(client)
+            return
+
+        if action == "leave_queue":
+            await self._leave_match_queue(client, broadcast=True)
+            return
+
+        if action == "queue_start_now":
+            if client.id in self.match_queue:
+                await self._launch_matchmaking_room()
+            return
+
         if action == "set_name":
             name = str(msg.get("name", "")).strip()[:18]
-            if name:
+            if name and not client.user_profile:
                 client.name = name
                 room = self.rooms.get(client.room_id or "")
                 if room and client.id in room.engine.players:
@@ -563,14 +916,16 @@ class SoldierTowerServer:
             return
 
         if action == "list_rooms":
-            await client.send_json({"type": "room_list", "rooms": self.list_rooms_summary()})
+            await client.send_json({"type": "room_list", "rooms": self.list_rooms_summary(), **self._server_stats_payload()})
             return
 
         if action == "create_room":
+            if client.in_queue:
+                await self._leave_match_queue(client, broadcast=True)
             if client.room_id:
                 await self._leave_room(client)
             name = str(msg.get("name", "")).strip()[:18]
-            if name:
+            if name and not client.user_profile:
                 client.name = name
             title = str(msg.get("title", "")).strip()[:28] or f"{client.name}의 솔저타워"
             diff = str(msg.get("difficulty", "classic"))
@@ -584,12 +939,13 @@ class SoldierTowerServer:
                 difficulty=diff,
             )
             code = self._gen_room_code()
-            room = GameRoom(code, title, host_id=client.id, config=cfg)
+            room = GameRoom(code, title, host_id=client.id, config=cfg, on_match_finished=self._record_room_results)
             self.rooms[code] = room
             room.clients[client.id] = client
             client.room_id = code
             client.view_player_id = client.id
-            room.engine.add_player(client.id, client.name, is_ai=False, builder_id="soldier")
+            p = room.engine.add_player(client.id, client.name, is_ai=False, builder_id="soldier")
+            self._apply_account_to_player(client, p)
             room.add_chat("시스템", f"방 [{code}]이 생성되었습니다. '-r' 입력 시 랜덤(+히든 15%) 건설자 선택!", "#facc15", system=True)
             await client.send_json({"type": "joined_room", "room_id": code, "role": "player"})
             await room.broadcast_lobby()
@@ -602,17 +958,20 @@ class SoldierTowerServer:
             if not room:
                 await client.send_json({"type": "error", "message": f"방 [{code}]을 찾을 수 없습니다."})
                 return
+            if client.in_queue:
+                await self._leave_match_queue(client, broadcast=True)
             if client.room_id:
                 await self._leave_room(client)
             name = str(msg.get("name", "")).strip()[:18]
-            if name:
+            if name and not client.user_profile:
                 client.name = name
 
             room.clients[client.id] = client
             client.room_id = code
 
             if room.engine.status == "lobby" and len(room.engine.players) < MAX_PLAYERS:
-                room.engine.add_player(client.id, client.name, is_ai=False, builder_id="soldier")
+                p = room.engine.add_player(client.id, client.name, is_ai=False, builder_id="soldier")
+                self._apply_account_to_player(client, p)
                 client.view_player_id = client.id
                 room.add_chat("시스템", f"{client.name} 님이 입장했습니다.", "#38bdf8", system=True)
                 await client.send_json({"type": "joined_room", "room_id": code, "role": "player"})
@@ -798,6 +1157,8 @@ class SoldierTowerServer:
 
         if action == "rematch" and is_host and eng.status == "finished":
             room.stop_loop()
+            room.results_recorded = False
+            room.mmr_updates = {}
             eng.status = "lobby"
             eng.global_wave = 0
             for p in eng.players.values():

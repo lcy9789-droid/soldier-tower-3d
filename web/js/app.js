@@ -18,6 +18,14 @@
     pendingQuickMode: null,
     overviewActive: false,
 
+    authToken: localStorage.getItem("std_auth_token") || "",
+    user: null,
+    authMode: "login",
+    homeLbTab: "rank",
+    modalLbTab: "rank",
+    modalLbDiff: "all",
+    leaderboardCache: null,
+
     uiState: {
       buildBlueprint: null,
       selectedTowerId: null,
@@ -60,11 +68,15 @@
     app.ws = ws;
 
     ws.onopen = () => {
-      const savedName = localStorage.getItem("std_nickname");
-      const nameInput = document.getElementById("input-nickname");
-      if (savedName && !nameInput.value) nameInput.value = savedName;
-      if (nameInput.value.trim()) {
-        send({ type: "set_name", name: nameInput.value.trim() });
+      if (app.authToken) {
+        send({ type: "auth", token: app.authToken });
+      } else {
+        const savedName = localStorage.getItem("std_nickname");
+        const nameInput = document.getElementById("input-nickname");
+        if (savedName && !nameInput.value) nameInput.value = savedName;
+        if (nameInput.value.trim()) {
+          send({ type: "set_name", name: nameInput.value.trim() });
+        }
       }
     };
 
@@ -90,10 +102,148 @@
   }
 
   function getNickname() {
+    if (app.user && app.user.display_name) return app.user.display_name;
     const inp = document.getElementById("input-nickname");
     const val = (inp.value || "").trim() || `지휘관_${(app.clientId || "00").slice(-3)}`;
     localStorage.setItem("std_nickname", val);
     return val;
+  }
+
+  async function fetchLeaderboard(diff = app.modalLbDiff) {
+    try {
+      const res = await fetch(`/api/leaderboard?difficulty=${encodeURIComponent(diff || "all")}`);
+      const data = await res.json();
+      if (data && data.ok) {
+        app.leaderboardCache = data;
+        UI.renderServerStats(data);
+        UI.renderHomeMiniLeaderboard(data, app.homeLbTab);
+        const modal = document.getElementById("modal-leaderboard");
+        if (modal && !modal.classList.contains("hidden")) {
+          UI.renderLeaderboardModal(data, app.modalLbTab, app.modalLbDiff);
+        }
+      }
+    } catch (err) {
+      console.error("Leaderboard fetch failed", err);
+    }
+  }
+
+  async function openLeaderboardModal(defaultTab = "rank") {
+    app.modalLbTab = defaultTab;
+    document.querySelectorAll("[data-modal-lb]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.modalLb === app.modalLbTab);
+    });
+    document.getElementById("modal-leaderboard").classList.remove("hidden");
+    if (app.leaderboardCache) {
+      UI.renderLeaderboardModal(app.leaderboardCache, app.modalLbTab, app.modalLbDiff);
+    }
+    await fetchLeaderboard(app.modalLbDiff);
+  }
+
+  async function openProfileModal() {
+    if (!app.authToken) {
+      openAuthModal("login");
+      return;
+    }
+    const modal = document.getElementById("modal-profile");
+    modal.classList.remove("hidden");
+    document.getElementById("profile-modal-content").innerHTML = `<div class="empty-state">전적을 불러오는 중...</div>`;
+    try {
+      const res = await fetch("/api/auth/me", { headers: { Authorization: `Bearer ${app.authToken}` } });
+      const data = await res.json();
+      if (data && data.ok && data.user) {
+        app.user = data.user;
+        UI.renderAccountBar(app.user);
+        UI.renderProfileModal(data);
+      } else {
+        UI.renderProfileModal(null);
+      }
+    } catch (_) {
+      UI.renderProfileModal(null);
+    }
+  }
+
+  function openAuthModal(mode = "login") {
+    app.authMode = mode;
+    document.getElementById("tab-auth-login").classList.toggle("active", mode === "login");
+    document.getElementById("tab-auth-register").classList.toggle("active", mode === "register");
+    document.getElementById("auth-display-row").classList.toggle("hidden", mode !== "register");
+    document.getElementById("btn-auth-submit").textContent = mode === "register" ? "✨ 무료 계정 가입 및 로그인" : "🔐 로그인";
+    const errEl = document.getElementById("auth-error");
+    errEl.classList.add("hidden");
+    errEl.textContent = "";
+    document.getElementById("modal-auth").classList.remove("hidden");
+    setTimeout(() => document.getElementById("auth-username")?.focus(), 40);
+  }
+
+  async function submitAuthForm(ev) {
+    ev.preventDefault();
+    const username = document.getElementById("auth-username").value.trim();
+    const password = document.getElementById("auth-password").value;
+    const display_name = document.getElementById("auth-display-name").value.trim();
+    const errEl = document.getElementById("auth-error");
+    errEl.classList.add("hidden");
+
+    const endpoint = app.authMode === "register" ? "/api/auth/register" : "/api/auth/login";
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password, display_name }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        errEl.textContent = data.error || "인증에 실패했습니다.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      app.authToken = data.token;
+      app.user = data.user;
+      localStorage.setItem("std_auth_token", data.token);
+      UI.renderAccountBar(app.user);
+      send({ type: "auth", token: app.authToken });
+      document.getElementById("modal-auth").classList.add("hidden");
+      document.getElementById("auth-password").value = "";
+      UI.toast(`${app.user.tier.icon} ${app.user.display_name} 지휘관님 환영합니다!`);
+      fetchLeaderboard();
+    } catch (_) {
+      errEl.textContent = "서버와 통신할 수 없습니다.";
+      errEl.classList.remove("hidden");
+    }
+  }
+
+  async function logoutAccount() {
+    const tok = app.authToken;
+    app.authToken = "";
+    app.user = null;
+    localStorage.removeItem("std_auth_token");
+    UI.renderAccountBar(null);
+    send({ type: "auth", token: "" });
+    if (tok) {
+      fetch("/api/auth/logout", { method: "POST", headers: { Authorization: `Bearer ${tok}` } }).catch(() => {});
+    }
+    UI.toast("로그아웃되었습니다.");
+  }
+
+  async function restoreSessionOnBoot() {
+    if (!app.authToken) {
+      UI.renderAccountBar(null);
+      return;
+    }
+    try {
+      const res = await fetch("/api/auth/me", { headers: { Authorization: `Bearer ${app.authToken}` } });
+      const data = await res.json();
+      if (data && data.ok && data.user) {
+        app.user = data.user;
+        UI.renderAccountBar(app.user);
+        send({ type: "auth", token: app.authToken });
+      } else {
+        app.authToken = "";
+        localStorage.removeItem("std_auth_token");
+        UI.renderAccountBar(null);
+      }
+    } catch (_) {
+      UI.renderAccountBar(null);
+    }
   }
 
   function handleMessage(msg) {
@@ -106,6 +256,7 @@
         app.renderer.initMap(msg.catalog.grid);
         UI.renderMatrixModal(msg.catalog);
         UI.renderRoomList(msg.rooms, joinRoom);
+        UI.renderServerStats(msg);
         {
           // Auto-join friend invite URL (?room=ABCD) once on initial load
           const params = new URLSearchParams(location.search);
@@ -122,9 +273,21 @@
 
       case "room_list":
         UI.renderRoomList(msg.rooms, joinRoom);
+        UI.renderServerStats(msg);
+        break;
+
+      case "auth_ok":
+        app.user = msg.user || null;
+        UI.renderAccountBar(app.user);
+        break;
+
+      case "queue_status":
+        UI.renderServerStats(msg);
+        UI.renderQueueBox(msg);
         break;
 
       case "joined_room":
+        UI.renderQueueBox({ in_queue: false });
         app.roomId = msg.room_id;
         app.role = msg.role;
         app.victoryShown = false;
@@ -156,6 +319,7 @@
         document.getElementById("modal-victory").classList.add("hidden");
         UI.showScreen("home");
         UI.renderRoomList(msg.rooms, joinRoom);
+        fetchLeaderboard();
         break;
 
       case "lobby_state":
@@ -328,6 +492,7 @@
     if (state.status === "finished" && !app.victoryShown) {
       app.victoryShown = true;
       UI.renderVictoryModal(state, app.clientId);
+      fetchLeaderboard();
     }
   }
 
@@ -376,6 +541,56 @@
   }
 
   function bindEvents() {
+    // Home Screen Account, 8P Ranked Queue & Leaderboard Controls
+    document.getElementById("btn-open-auth")?.addEventListener("click", () => openAuthModal("login"));
+    document.getElementById("btn-logout")?.addEventListener("click", logoutAccount);
+    document.getElementById("btn-open-profile")?.addEventListener("click", openProfileModal);
+    document.getElementById("btn-open-leaderboard-home")?.addEventListener("click", () => openLeaderboardModal("rank"));
+    document.getElementById("btn-open-leaderboard-home-2")?.addEventListener("click", () => openLeaderboardModal("rank"));
+    document.getElementById("btn-open-leaderboard-more")?.addEventListener("click", () => openLeaderboardModal(app.homeLbTab));
+    document.getElementById("btn-open-leaderboard-lobby")?.addEventListener("click", () => openLeaderboardModal("rank"));
+    document.getElementById("btn-victory-leaderboard")?.addEventListener("click", () => openLeaderboardModal("rank"));
+
+    document.querySelectorAll("[data-auth-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => openAuthModal(btn.dataset.authMode));
+    });
+    document.getElementById("auth-form")?.addEventListener("submit", submitAuthForm);
+
+    document.querySelectorAll("[data-home-lb]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        app.homeLbTab = btn.dataset.homeLb;
+        document.querySelectorAll("[data-home-lb]").forEach((x) => x.classList.toggle("active", x === btn));
+        UI.renderHomeMiniLeaderboard(app.leaderboardCache, app.homeLbTab);
+      });
+    });
+    document.querySelectorAll("[data-modal-lb]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        app.modalLbTab = btn.dataset.modalLb;
+        document.querySelectorAll("[data-modal-lb]").forEach((x) => x.classList.toggle("active", x === btn));
+        UI.renderLeaderboardModal(app.leaderboardCache, app.modalLbTab, app.modalLbDiff);
+      });
+    });
+    document.querySelectorAll("[data-lb-diff]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        app.modalLbDiff = btn.dataset.lbDiff;
+        document.querySelectorAll("[data-lb-diff]").forEach((x) => {
+          x.classList.toggle("btn-primary", x === btn);
+          x.classList.toggle("btn-secondary", x !== btn);
+        });
+        fetchLeaderboard(app.modalLbDiff);
+      });
+    });
+
+    document.getElementById("btn-ranked-queue")?.addEventListener("click", () => {
+      send({ type: "join_queue", name: getNickname() });
+    });
+    document.getElementById("btn-queue-cancel")?.addEventListener("click", () => {
+      send({ type: "leave_queue" });
+    });
+    document.getElementById("btn-queue-start-now")?.addEventListener("click", () => {
+      send({ type: "queue_start_now" });
+    });
+
     // Home Screen
     document.getElementById("btn-quick-4p").addEventListener("click", () => {
       app.pendingQuickMode = "4p";
@@ -827,6 +1042,8 @@
       document.getElementById("hud-overlay")
     );
     bindEvents();
+    restoreSessionOnBoot();
+    fetchLeaderboard();
     connectWS();
     requestAnimationFrame(renderLoop);
   });

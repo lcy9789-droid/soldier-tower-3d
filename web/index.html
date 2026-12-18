@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>솔저타워 — Soldier Tower 3D</title>
   <link rel="icon" type="image/jpeg" href="/assets/app_icon.jpg" />
-  <link rel="stylesheet" href="/styles.css?v=16" />
+  <link rel="stylesheet" href="/styles.css?v=17" />
 </head>
 <body>
   <div id="app">
@@ -13,6 +13,32 @@
     <section id="screen-home" class="screen active">
       <div class="home-backdrop"></div>
       <div class="home-container">
+        <!-- Top Account & Live Community Bar -->
+        <div class="account-topbar">
+          <div class="community-pulse">
+            <span class="pulse-dot"></span>
+            <span>온라인 <b id="stat-online">1</b>명</span>
+            <span class="pulse-sep">·</span>
+            <span>대전방 <b id="stat-rooms">0</b>개</span>
+            <span class="pulse-sep">·</span>
+            <span>⚡ 랭크 대기열 <b id="stat-queue">0</b>명</span>
+          </div>
+          <div class="account-actions">
+            <div id="account-guest-area" class="account-inline">
+              <span class="muted-tag">👤 게스트 (로그인 시 티어·75R 기록 저장)</span>
+              <button id="btn-open-leaderboard-home" class="btn btn-xs btn-secondary">🏆 랭크 &amp; 75R 리더보드</button>
+              <button id="btn-open-auth" class="btn btn-xs btn-gold">🔐 로그인 / 회원가입</button>
+            </div>
+            <div id="account-user-area" class="account-inline hidden">
+              <span id="account-tier-pill" class="tier-pill">🥉 브론즈 950</span>
+              <strong id="account-display-name" class="account-name">지휘관</strong>
+              <button id="btn-open-profile" class="btn btn-xs btn-secondary">📊 내 전적</button>
+              <button id="btn-open-leaderboard-home-2" class="btn btn-xs btn-secondary">🏆 리더보드</button>
+              <button id="btn-logout" class="btn btn-xs btn-danger">로그아웃</button>
+            </div>
+          </div>
+        </div>
+
         <header class="hero-header">
           <div class="hero-crest-row">
             <img src="/assets/app_icon.jpg" alt="Soldier Tower Emblem" class="hero-emblem" />
@@ -37,6 +63,21 @@
             </div>
 
             <div class="quick-actions">
+              <button id="btn-ranked-queue" class="btn btn-ranked btn-lg">
+                <span>⚡ 공식 8인 랭크 자동 매칭 (75R · MMR 반영)</span>
+                <small>대기열 유저끼리 우선 매칭 · 20초 후 빈자리 AI 자동 보충</small>
+              </button>
+              <div id="ranked-queue-box" class="queue-box hidden">
+                <div class="queue-box-head">
+                  <span class="queue-spinner"></span>
+                  <strong id="queue-status-text">8인 랭크 매칭 대기 중...</strong>
+                </div>
+                <div id="queue-player-chips" class="queue-chips"></div>
+                <div class="queue-box-actions">
+                  <button id="btn-queue-start-now" class="btn btn-xs btn-gold">⏭️ 지금 바로 출발 (AI 보충)</button>
+                  <button id="btn-queue-cancel" class="btn btn-xs btn-danger">✕ 매칭 취소</button>
+                </div>
+              </div>
               <button id="btn-quick-4p" class="btn btn-gold btn-lg">
                 <span>⚔️ 빠른 4인 대전 (나 + AI 3 · 75R)</span>
                 <small>바로 로비로 진입해 건설자 선택 후 시작</small>
@@ -119,6 +160,20 @@
               <div class="empty-state">현재 열린 방이 없습니다. 새 방을 만들거나 빠른 대전을 시작하세요!</div>
             </div>
 
+            <!-- Inline Mini Official Leaderboard (Rank + 75R Speedrun) -->
+            <div class="mini-lb-card">
+              <div class="mini-lb-header">
+                <div class="mini-lb-tabs">
+                  <button class="lb-tab-btn active" data-home-lb="rank">👑 랭크 TOP 5</button>
+                  <button class="lb-tab-btn" data-home-lb="speedrun">⏱️ 75R 최속 TOP 5</button>
+                </div>
+                <button id="btn-open-leaderboard-more" class="btn btn-xs btn-secondary">전체 TOP 50 →</button>
+              </div>
+              <div id="home-mini-leaderboard" class="mini-lb-list">
+                <div class="empty-state">불러오는 중...</div>
+              </div>
+            </div>
+
             <div class="home-rules-box">
               <h3>📜 원작 솔저타워 대전 핵심 룰</h3>
               <ul>
@@ -144,6 +199,7 @@
             <button id="btn-copy-invite" class="btn btn-xs btn-secondary" title="친구가 클릭하면 바로 이 방으로 입장하는 링크 복사">🔗 초대 링크 복사</button>
           </div>
           <div class="lobby-topbar-actions">
+            <button id="btn-open-leaderboard-lobby" class="btn btn-sm btn-secondary">🏆 리더보드</button>
             <button id="btn-open-matrix-lobby" class="btn btn-sm btn-secondary">📊 공/방 상성표</button>
             <button id="btn-start-match" class="btn btn-gold btn-md">⚔️ 게임 시작</button>
           </div>
@@ -452,20 +508,96 @@
         </div>
         <div class="modal-body">
           <div id="victory-banner" class="victory-banner"></div>
+          <div id="victory-mmr-box" class="victory-mmr-box hidden"></div>
           <div id="victory-scoreboard"></div>
           <div class="victory-actions">
             <button id="btn-rematch" class="btn btn-gold btn-md">🔄 대기실로 돌아가기 (재대결)</button>
+            <button id="btn-victory-leaderboard" class="btn btn-primary btn-md">🏆 공식 리더보드 확인</button>
             <button id="btn-victory-home" class="btn btn-secondary btn-md">🏠 메인 화면으로</button>
           </div>
         </div>
       </div>
     </div>
+
+    <!-- Auth (Login / Register) Modal -->
+    <div id="modal-auth" class="modal hidden">
+      <div class="modal-card modal-sm">
+        <div class="modal-header">
+          <h2>🔐 솔저타워 지휘관 계정</h2>
+          <button class="btn btn-xs btn-secondary modal-close">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="auth-tabs">
+            <button id="tab-auth-login" class="auth-tab active" data-auth-mode="login">로그인</button>
+            <button id="tab-auth-register" class="auth-tab" data-auth-mode="register">무료 회원가입</button>
+          </div>
+          <form id="auth-form" class="auth-form">
+            <div class="form-row">
+              <label for="auth-username">아이디 (2~16자 한글/영문/숫자)</label>
+              <input id="auth-username" type="text" maxlength="16" autocomplete="username" placeholder="예: soldier_king" required />
+            </div>
+            <div id="auth-display-row" class="form-row hidden">
+              <label for="auth-display-name">게임 내 지휘관 닉네임 (선택 · 미입력 시 아이디 사용)</label>
+              <input id="auth-display-name" type="text" maxlength="16" placeholder="예: 솔타전설" />
+            </div>
+            <div class="form-row">
+              <label for="auth-password">비밀번호 (4자 이상)</label>
+              <input id="auth-password" type="password" maxlength="64" autocomplete="current-password" placeholder="비밀번호 입력" required />
+            </div>
+            <div id="auth-error" class="auth-error hidden"></div>
+            <button id="btn-auth-submit" type="submit" class="btn btn-gold btn-md btn-block">🔐 로그인</button>
+          </form>
+          <p class="auth-note">
+            ✨ 무료 계정으로 <b>브론즈 → 그랜드마스터 랭크 티어</b>와 <b>75R 최속 클리어 공식 리더보드</b>에 내 기록을 영구 저장할 수 있습니다.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Global Rank & 75R Speedrun Leaderboard Modal -->
+    <div id="modal-leaderboard" class="modal hidden">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h2>🏆 솔저타워 공식 랭크 &amp; 75R 최속 리더보드</h2>
+          <button class="btn btn-xs btn-secondary modal-close">✕</button>
+        </div>
+        <div class="modal-body">
+          <div id="tier-legend-strip" class="tier-legend-strip"></div>
+          <div class="lb-modal-controls">
+            <div class="mini-lb-tabs">
+              <button class="lb-tab-btn active" data-modal-lb="rank">👑 랭크 티어 TOP 50</button>
+              <button class="lb-tab-btn" data-modal-lb="speedrun">⏱️ 75R 최속 클리어 TOP 50</button>
+            </div>
+            <div id="lb-diff-filter" class="lb-diff-filter hidden">
+              <button class="btn btn-xs btn-primary" data-lb-diff="all">전체</button>
+              <button class="btn btn-xs btn-secondary" data-lb-diff="classic">원작 솔타</button>
+              <button class="btn btn-xs btn-secondary" data-lb-diff="hell">🔥 지옥문</button>
+              <button class="btn btn-xs btn-secondary" data-lb-diff="normal">입문</button>
+            </div>
+          </div>
+          <div id="leaderboard-table-wrap" class="lb-table-wrap"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- My Rank Profile & Match History Modal -->
+    <div id="modal-profile" class="modal hidden">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h2>📊 내 지휘관 전적 &amp; 티어 프로필</h2>
+          <button class="btn btn-xs btn-secondary modal-close">✕</button>
+        </div>
+        <div class="modal-body">
+          <div id="profile-modal-content"></div>
+        </div>
+      </div>
+    </div>
   </div>
 
-  <script src="/vendor/three.min.js?v=16"></script>
-  <script src="/js/audio.js?v=16"></script>
-  <script src="/js/renderer3d.js?v=16"></script>
-  <script src="/js/ui.js?v=16"></script>
-  <script src="/js/app.js?v=16"></script>
+  <script src="/vendor/three.min.js?v=17"></script>
+  <script src="/js/audio.js?v=17"></script>
+  <script src="/js/renderer3d.js?v=17"></script>
+  <script src="/js/ui.js?v=17"></script>
+  <script src="/js/app.js?v=17"></script>
 </body>
 </html>

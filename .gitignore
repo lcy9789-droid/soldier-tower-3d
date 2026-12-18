@@ -5,3 +5,4 @@ __pycache__/
 .DS_Store
 SoldierTower.exe
 server_url.txt
+data/
