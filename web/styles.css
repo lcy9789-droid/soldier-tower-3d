@@ -1655,10 +1655,11 @@ kbd {
 .pixel-sprite-preview,
 .pixel-sprite-build,
 .pixel-sprite-insp {
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
+  image-rendering: auto;
   object-fit: contain;
   flex-shrink: 0;
+  transform: scale(1.28);
+  transform-origin: 50% 62%;
   filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.7));
 }
 .pixel-sprite-card { width: 32px; height: 32px; }

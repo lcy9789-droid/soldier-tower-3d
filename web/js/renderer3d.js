@@ -117,6 +117,8 @@
 
       this.towerMeshes = new Map(); // id -> { group, billboard, spritePivot, spriteMesh, muzzleFlash, masteryGroup, animParts, recoil, sig, baseH, weaponY, spriteSize, animStyle }
       this.dyingCreeps = [];        // creeps playing death / leak-out animation before removal
+      this.animSet = null;          // names of available HD animation frames (/assets/anim/manifest.json)
+      this._loadAnimManifest();
       this.pathTotalLen = 0;
       this.isTouchUI = false;
       this._frameDt = 0.016;
@@ -1306,12 +1308,46 @@
       if (!bpId) return null;
       let tex = this._spriteTexCache.get(bpId);
       if (tex) return tex;
-      tex = this._spriteLoader.load(`/assets/sprites/${bpId}.png?v=16`);
-      tex.magFilter = THREE.NearestFilter;
-      tex.minFilter = THREE.NearestFilter;
-      tex.generateMipmaps = false;
+      tex = this._spriteLoader.load(`/assets/sprites/${bpId}.png?v=19`);
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.generateMipmaps = true;
       if (THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
       this._spriteTexCache.set(bpId, tex);
+      return tex;
+    }
+
+    // ---- HD hand-painted animation frames (idle/attack for heroes, 4-frame walk cycles for monsters) ----
+    _loadAnimManifest() {
+      fetch("/assets/anim/manifest.json?v=19")
+        .then((r) => (r.ok ? r.json() : []))
+        .then((list) => {
+          this.animSet = new Set(Array.isArray(list) ? list : []);
+          // Rebuild existing actors so they switch to HD frames immediately
+          for (const rec of this.towerMeshes.values()) rec.sig = "";
+          for (const rec of this.creepMeshes.values()) this.scene.remove(rec.group);
+          this.creepMeshes.clear();
+        })
+        .catch(() => {
+          this.animSet = new Set();
+        });
+    }
+
+    _hasAnim(name) {
+      return !!(this.animSet && this.animSet.has(name));
+    }
+
+    _getAnimTexture(name) {
+      const key = "anim:" + name;
+      let tex = this._spriteTexCache.get(key);
+      if (tex) return tex;
+      tex = this._spriteLoader.load(`/assets/anim/${name}.png?v=19`);
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.generateMipmaps = true;
+      tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy ? this.renderer.capabilities.getMaxAnisotropy() : 1);
+      if (THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
+      this._spriteTexCache.set(key, tex);
       return tex;
     }
 
@@ -1536,7 +1572,8 @@
       const accentHex = new THREE.Color(t.color || "#60a5fa").getHex();
       const theme = t.theme || "scifi_bunker";
       const pedH = t.is_ultimate ? 5.6 : t.tier >= 3 ? 4.8 : 3.8;
-      const spriteSize = t.is_ultimate ? 72 : t.tier === 3 ? 60 : t.tier === 2 ? 54 : 48;
+      const hdAnim = this._hasAnim(t.bp_id) && this._hasAnim(`${t.bp_id}_atk`);
+      const spriteSize = (t.is_ultimate ? 72 : t.tier === 3 ? 60 : t.tier === 2 ? 54 : 48) * (hdAnim ? 1.34 : 1);
       const animParts = [];
 
       // 1. Compact Low 3D Heroic Faction Rune Pedestal & Signature Orbiting Props
@@ -1604,12 +1641,13 @@
           ? "bow"
           : "cast";
 
-      const tex = this._getHeroSpriteTexture(t.bp_id);
+      const tex = hdAnim ? this._getAnimTexture(t.bp_id) : this._getHeroSpriteTexture(t.bp_id);
+      const texAtk = hdAnim ? this._getAnimTexture(`${t.bp_id}_atk`) : null;
       const spriteMat = this._makeAnimSpriteMaterial({
         map: tex,
         color: 0xffffff,
         transparent: true,
-        alphaTest: 0.16,
+        alphaTest: hdAnim ? 0.08 : 0.16,
         side: THREE.DoubleSide,
       });
       const spriteMesh = new THREE.Mesh(this.geo.planeSeg, spriteMat);
@@ -1624,7 +1662,7 @@
           const gm = new THREE.Mesh(
             this.geo.plane1,
             new THREE.MeshBasicMaterial({
-              map: tex,
+              map: texAtk || tex,
               color: accentHex,
               transparent: true,
               opacity: 0,
@@ -1742,6 +1780,9 @@
         ghosts,
         magicCircle,
         chargeOrbs,
+        hdAnim,
+        texIdle: tex,
+        texAtk,
         lastFire: -1e9,
         charge: 0,
         castFlare: 0,
@@ -2557,7 +2598,9 @@
       const isSwarm = c.traits.includes("swarm");
 
       const spriteKey = this._pickCreepSpriteKey(c);
-      const spriteSize = isFinal ? 78 : isBoss ? 62 : c.bonus ? 44 : isSwarm ? 31 : 39;
+      const hdAnim = this._hasAnim(`${spriteKey}_0`);
+      const spriteSize = (isFinal ? 78 : isBoss ? 62 : c.bonus ? 44 : isSwarm ? 31 : 39) * (hdAnim ? 1.3 : 1);
+      const frames = hdAnim ? [0, 1, 2, 3].map((i) => this._getAnimTexture(`${spriteKey}_${i}`)) : null;
 
       // Ground contact shadow beneath monster boots (or beneath flying monster)
       const shadowDisk = new THREE.Mesh(
@@ -2592,10 +2635,10 @@
       bodyGroup.add(tiltGroup);
 
       const bodyMat = this._makeAnimSpriteMaterial({
-        map: this._getWorldSpriteTexture(spriteKey),
+        map: frames ? frames[0] : this._getWorldSpriteTexture(spriteKey),
         color: 0xffffff,
         transparent: true,
-        alphaTest: 0.16,
+        alphaTest: hdAnim ? 0.08 : 0.16,
         side: THREE.DoubleSide,
       });
       const spriteMesh = new THREE.Mesh(this.geo.planeSeg, bodyMat);
@@ -2606,7 +2649,7 @@
       // Crisp white hit-flash overlay sprite (blinks cleanly on impact!)
       const flashMat = this._makeAnimSpriteMaterial(
         {
-          map: this._getWorldSpriteTexture(spriteKey),
+          map: frames ? frames[0] : this._getWorldSpriteTexture(spriteKey),
           color: 0xffffff,
           transparent: true,
           opacity: 0.0,
@@ -2699,6 +2742,10 @@
         spawnT: 1,
         hitKick: 0,
         lastDist: undefined,
+        hdAnim,
+        frames,
+        frameIdx: 0,
+        shadow: shadowDisk,
       };
     }
 
@@ -3192,7 +3239,8 @@
 
           // Release / strike
           if (rec.recoil > 0) {
-            rec.recoil = Math.max(0, rec.recoil - dt * (style === "slash" ? 5.4 : 7.0));
+            const decay = rec.hdAnim ? Math.max(4.6, 1400 / period) : style === "slash" ? 5.4 : 7.0;
+            rec.recoil = Math.max(0, rec.recoil - dt * decay);
             const p = 1 - rec.recoil;
             const w = Math.sin(p * Math.PI);
             if (style === "gun") {
@@ -3223,15 +3271,27 @@
             }
           }
 
+          // HD frame swap: real attack pose at the strike moment; softer procedural deformation on painted art
+          if (rec.hdAnim) {
+            const want = rec.recoil > 0.12 ? rec.texAtk : rec.texIdle;
+            if (rec.spriteMat.map !== want) rec.spriteMat.map = want;
+            lean *= 0.6;
+            leg = 0;
+            wave *= 0.5;
+          }
+          // Smooth "paper flip" turning + damped lean so motion eases instead of snapping
+          rec.faceX = rec.faceX === undefined ? faceSign : rec.faceX + (faceSign - rec.faceX) * Math.min(1, dt * 12);
+          rec.leanS = (rec.leanS || 0) + (lean - (rec.leanS || 0)) * Math.min(1, dt * 16);
+
           rec.billboard.position.x = Math.cos(ang) * dist;
           rec.billboard.position.z = Math.sin(ang) * dist;
           rec.billboard.position.y = rec.baseH + liftY;
-          const sxF = sz * scaleX * faceSign;
+          const sxF = sz * scaleX * rec.faceX;
           const syF = sz * scaleY;
           rec.spriteMesh.scale.set(sxF, syF, 1);
           rec.spriteMesh.position.y = syF * 0.48;
           rec.spritePivot.rotation.z = rotZ;
-          u.uLean.value = lean;
+          u.uLean.value = rec.leanS;
           u.uLeg.value = leg;
           u.uWave.value = wave;
           u.uPhase.value = now * 0.02;
@@ -3252,7 +3312,7 @@
             rec.magicCircle.material.opacity = op;
             rec.magicCircle.visible = op > 0.02;
             rec.magicCircle.rotation.z += dt * (1.2 + c * 5 + rec.castFlare * 6);
-            rec.magicCircle.scale.setScalar(sz * (0.7 + c * 0.25 + rec.castFlare * 0.55));
+            rec.magicCircle.scale.setScalar(sz * (rec.hdAnim ? 0.72 : 1) * (0.7 + c * 0.25 + rec.castFlare * 0.55));
           }
           if (rec.chargeOrbs) {
             const vis = c > 0.05;
@@ -3397,6 +3457,31 @@
             spawnS = Math.max(0.05, 1 - Math.pow(1 - s, 3) * Math.cos(s * Math.PI * 2.5));
           }
 
+          // HD walk-cycle frames: real stepping legs / wing flaps; procedural motion becomes subtle secondary motion
+          if (rec.hdAnim) {
+            const TAU = Math.PI * 2;
+            let fi;
+            if (kind === "air") fi = Math.floor((((now * 0.0085 * Math.max(1, simMul * 0.7) + c.id) % 4) + 4) % 4);
+            else if (kind === "ghost") fi = Math.floor((((now * 0.005 + c.id) % 4) + 4) % 4);
+            else if (moving) fi = Math.floor(((((rec.walkPhase * 1.3) / TAU) * 4) % 4 + 4) % 4);
+            else fi = rec.frameIdx || 0;
+            if (fi !== rec.frameIdx) {
+              rec.frameIdx = fi;
+              rec.bodyMat.map = rec.frames[fi];
+              rec.flashMat.map = rec.frames[fi];
+            }
+            leg = 0;
+            hop *= 0.5;
+            lean *= 0.55;
+            rotZ *= 0.45;
+          }
+          rec.faceX = rec.faceX === undefined ? 1 : rec.faceX;
+          rec.leanS = (rec.leanS || 0) + (lean - (rec.leanS || 0)) * Math.min(1, dtF * 14);
+          if (rec.shadow) {
+            const lift = kind === "air" ? 0.72 : 1 - Math.min(0.3, hop * 0.05);
+            rec.shadow.scale.setScalar(lift);
+          }
+
           const yaw = Math.atan2(camPos.x - wx, camPos.z - wz);
           rec.group.position.set(wx, 0, wz);
           rec.bodyGroup.position.y = baseY + hop;
@@ -3407,15 +3492,16 @@
           if (screenRightDot < -0.08) rec.faceSign = -1;
           else if (screenRightDot > 0.08) rec.faceSign = 1;
           const faceSign = rec.faceSign || 1;
+          rec.faceX += (faceSign - rec.faceX) * Math.min(1, dtF * 12);
           const sz = (rec.spriteSize || 38) * spawnS;
           const sxW = sz * sxM;
           const syW = sz * syM;
-          rec.spriteMesh.scale.set(sxW * faceSign, syW, 1);
+          rec.spriteMesh.scale.set(sxW * rec.faceX, syW, 1);
           rec.spriteMesh.position.y = syW * 0.48;
           rec.spriteMesh.rotation.z = rotZ;
           const au = rec.bodyMat.userData.u;
           au.uLeg.value = leg;
-          au.uLean.value = lean;
+          au.uLean.value = rec.leanS;
           au.uWave.value = wave;
           au.uPhase.value = now * 0.012 + c.id;
           if (kind === "ghost") rec.bodyMat.opacity = 0.72 + 0.2 * Math.sin(now * 0.006 + c.id);
@@ -3423,7 +3509,7 @@
           if (rec.hitFlash > 0) {
             rec.hitFlash = Math.max(0, rec.hitFlash - 0.016);
             rec.flashMesh.visible = rec.hitFlash > 0;
-            rec.flashMesh.scale.set(sxW * 1.06 * faceSign, syW * 1.06, 1);
+            rec.flashMesh.scale.set(sxW * 1.06 * rec.faceX, syW * 1.06, 1);
             rec.flashMesh.position.y = syW * 0.48;
             rec.flashMesh.rotation.z = rotZ;
             rec.flashMat.opacity = Math.min(0.92, rec.hitFlash * 11);
