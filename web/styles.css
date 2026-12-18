@@ -1704,3 +1704,198 @@ kbd {
   .battle-sidebar { width: 214px; }
   .build-role { display: none; }
 }
+
+/* ==========================================================================
+   MOBILE / TOUCH RESPONSIVE LAYOUT (phones & small tablets, portrait + landscape)
+   ========================================================================== */
+.mobile-only { display: none !important; }
+.sidebar-backdrop { display: none; }
+.game-viewport { touch-action: none; }
+
+@media (max-width: 900px), (max-height: 560px) {
+  html, body { font-size: 12px; }
+  .screen { height: 100vh; height: 100dvh; }
+  .mobile-only { display: inline-flex !important; }
+
+  /* ---------- Home ---------- */
+  .home-container { padding: 10px 10px calc(24px + env(safe-area-inset-bottom)); }
+  .home-grid { grid-template-columns: 1fr; gap: 12px; }
+  .hero-header { margin-bottom: 14px; }
+  .hero-crest-row { gap: 10px; }
+  .hero-emblem { width: 48px; height: 48px; border-radius: 10px; }
+  .hero-badge { font-size: 9.5px; letter-spacing: 0.06em; padding: 3px 10px; }
+  .hero-title { font-size: 22px; }
+  .hero-subtitle { font-size: 12px; }
+  .account-topbar { padding: 8px 10px; }
+  .community-pulse { flex-wrap: wrap; font-size: 11px; }
+  .panel { padding: 11px; }
+  .room-list { max-height: none; }
+  .btn-lg { padding: 10px 12px; }
+
+  /* ---------- Lobby ---------- */
+  .lobby-layout { height: 100vh; height: 100dvh; }
+  .lobby-topbar { flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
+  .lobby-title-group { flex-wrap: wrap; gap: 6px; min-width: 0; }
+  .lobby-title-group h2 {
+    font-size: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 58vw;
+  }
+  .lobby-topbar-actions { flex-wrap: wrap; gap: 6px; width: 100%; justify-content: flex-end; }
+  .lobby-topbar .btn, .panel-header-inline .btn { white-space: nowrap; }
+  .lobby-body {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 8px;
+    gap: 10px;
+  }
+  .lobby-left, .lobby-right { min-height: auto; flex: none; }
+  .builder-picker-panel { flex: none; }
+  .builder-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); overflow: visible; max-height: none; }
+  .preview-towers-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .chat-panel { min-height: 220px; flex: none; }
+  .panel-header-inline { flex-wrap: wrap; }
+  .inline-controls { flex-wrap: wrap; }
+
+  /* ---------- Modals ---------- */
+  .modal { padding: 8px; }
+  .modal-header { padding: 10px 12px; }
+  .modal-body { padding: 12px; }
+  .lb-table-wrap, #matrix-table-wrap, #victory-scoreboard, #profile-modal-content { overflow-x: auto; }
+  .matrix-table { font-size: 11px; }
+  .matrix-table th, .matrix-table td { padding: 5px 6px; white-space: nowrap; }
+  .profile-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .formula-notes { grid-template-columns: 1fr; }
+  .victory-actions { flex-wrap: wrap; }
+  .lb-modal-controls { flex-direction: column; align-items: stretch; }
+
+  /* ---------- Battle: top HUD ---------- */
+  .battle-topbar { height: 42px; padding: 0 6px; gap: 5px; }
+  .wave-pill, .wave-pill.next-pill { display: none; }
+  .wave-badge { padding: 2px 7px; }
+  .wave-label { font-size: 9px; }
+  .wave-value { font-size: 13px; }
+  .alert-banner { font-size: 10.5px; padding: 4px 6px; min-width: 0; }
+  .hud-controls {
+    overflow-x: auto;
+    scrollbar-width: none;
+    max-width: 58vw;
+    flex-shrink: 1;
+    gap: 3px;
+  }
+  .hud-controls::-webkit-scrollbar { display: none; }
+  .hud-controls > * { flex-shrink: 0; }
+  .btn-speed { padding: 5px 7px; }
+  #btn-open-help { display: none; }
+
+  /* ---------- Battle: standings / chat as slide-out drawer ---------- */
+  .battle-main { position: relative; }
+  .battle-sidebar {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(82vw, 300px);
+    z-index: 40;
+    transform: translateX(-104%);
+    transition: transform 0.22s ease;
+    box-shadow: 8px 0 28px rgba(0, 0, 0, 0.6);
+  }
+  .battle-main.sidebar-open .battle-sidebar { transform: none; }
+  .battle-main.sidebar-open .sidebar-backdrop {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 35;
+    background: rgba(2, 6, 14, 0.5);
+  }
+  .battle-chat-box { height: 130px; }
+
+  /* ---------- Battle: 3D stage ---------- */
+  .battle-center { position: relative; }
+  .canvas-stage { padding: 0; }
+  .game-viewport { border-radius: 0; border-width: 0 0 1px 0; box-shadow: none; }
+  .spectator-banner { font-size: 10.5px; padding: 3px 8px; gap: 6px; }
+
+  /* ---------- Battle: compact command dock ---------- */
+  .command-dock {
+    position: relative;
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "build" "eco";
+    gap: 5px;
+    padding: 5px 6px calc(5px + env(safe-area-inset-bottom));
+    overflow: visible;
+  }
+  .dock-section { padding: 5px 6px; }
+  .dock-build { grid-area: build; }
+  .dock-eco { grid-area: eco; }
+  .dock-header { margin-bottom: 4px; font-size: 11px; }
+  .dock-header .muted-tag { display: none; }
+  .trait-hud-chip { max-width: 52vw; }
+  .tower-build-bar { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+  .build-btn { padding: 3px 2px 4px; min-height: 70px; }
+  .pixel-sprite-build { width: 36px; height: 36px; }
+  .build-role, .build-hotkey { display: none; }
+  .build-name { font-size: 9.5px; }
+  .build-foot { font-size: 8.5px; justify-content: center; }
+  .build-foot .atk-badge { display: none; }
+  .resource-bar { margin-bottom: 4px; }
+  .res-item { padding: 3px 4px; }
+  .lumber-actions { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 4px; }
+  .btn-lumber { padding: 5px 4px; font-size: 9.5px; }
+  .btn-bonus { padding: 5px 8px; font-size: 11px; }
+
+  /* Tower inspector floats above the dock only while a tower is selected */
+  .dock-inspector {
+    display: none;
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    bottom: calc(100% + 6px);
+    z-index: 30;
+    max-height: 46vh;
+    border-color: var(--border-gold);
+    background: rgba(11, 19, 35, 0.97);
+    box-shadow: 0 -6px 26px rgba(0, 0, 0, 0.65);
+  }
+  .dock-inspector.insp-active { display: flex; }
+  .insp-actions .btn { padding: 7px 8px; }
+  .btn-mode { padding: 5px 3px; }
+}
+
+/* Landscape phones: 3D map on the left, command dock as a slim right column */
+@media (max-height: 560px) and (orientation: landscape) {
+  .battle-topbar { height: 38px; }
+  .battle-center { flex-direction: row; }
+  .spectator-banner { position: absolute; top: 0; left: 0; right: 272px; z-index: 6; }
+  .canvas-stage { flex: 1; min-width: 0; }
+  .game-viewport { border-width: 0 1px 0 0; }
+  .command-dock {
+    width: 272px;
+    flex-shrink: 0;
+    align-content: start;
+    border-top: none;
+    border-left: 1px solid var(--border);
+    padding: 5px;
+  }
+  .tower-build-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .build-btn { min-height: 58px; }
+  .pixel-sprite-build { width: 30px; height: 30px; }
+  .lumber-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dock-inspector {
+    left: auto;
+    bottom: auto;
+    top: 6px;
+    right: calc(100% + 6px);
+    width: min(320px, 52vw);
+    max-height: calc(100vh - 56px);
+    overflow-y: auto;
+  }
+  .battle-sidebar { width: min(60vw, 280px); }
+  .battle-chat-box { height: 96px; }
+}

@@ -2,10 +2,14 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#070b14" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>솔저타워 — Soldier Tower 3D</title>
   <link rel="icon" type="image/jpeg" href="/assets/app_icon.jpg" />
-  <link rel="stylesheet" href="/styles.css?v=17" />
+  <link rel="stylesheet" href="/styles.css?v=18" />
 </head>
 <body>
   <div id="app">
@@ -301,6 +305,7 @@
     <section id="screen-battle" class="screen">
       <!-- Top Tactical HUD -->
       <header class="battle-topbar">
+        <button id="btn-toggle-standings" class="btn btn-xs btn-secondary mobile-only" title="실시간 순위 · 채팅">🏆</button>
         <div class="wave-cluster">
           <div class="wave-badge">
             <span class="wave-label">WAVE</span>
@@ -338,6 +343,7 @@
 
       <!-- Main Battle Workspace -->
       <div class="battle-main">
+        <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
         <!-- Left Sidebar: Live Standings + Mini-Maps + Event/Chat Feed -->
         <aside class="battle-sidebar">
           <div class="sidebar-header">
@@ -594,10 +600,10 @@
     </div>
   </div>
 
-  <script src="/vendor/three.min.js?v=17"></script>
-  <script src="/js/audio.js?v=17"></script>
-  <script src="/js/renderer3d.js?v=17"></script>
-  <script src="/js/ui.js?v=17"></script>
-  <script src="/js/app.js?v=17"></script>
+  <script src="/vendor/three.min.js?v=18"></script>
+  <script src="/js/audio.js?v=18"></script>
+  <script src="/js/renderer3d.js?v=18"></script>
+  <script src="/js/ui.js?v=18"></script>
+  <script src="/js/app.js?v=18"></script>
 </body>
 </html>

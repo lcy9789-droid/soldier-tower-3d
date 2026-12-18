@@ -116,6 +116,11 @@
       this.scene.add(this.terrainGroup);
 
       this.towerMeshes = new Map(); // id -> { group, billboard, spritePivot, spriteMesh, muzzleFlash, masteryGroup, animParts, recoil, sig, baseH, weaponY, spriteSize, animStyle }
+      this.dyingCreeps = [];        // creeps playing death / leak-out animation before removal
+      this.pathTotalLen = 0;
+      this.isTouchUI = false;
+      this._frameDt = 0.016;
+      this._myPid = null;
       this.creepMeshes = new Map(); // id -> { group, bodyGroup, bodyMat, hitFlash, ... }
       this._spriteTexCache = new Map(); // bp_id -> THREE.Texture (crisp nearest-neighbor pixel art!)
       this._spriteLoader = new THREE.TextureLoader();
@@ -159,6 +164,10 @@
       // Resize observer for crisp full-stage fit
       this.resize();
       window.addEventListener("resize", () => this.resize());
+      if (window.ResizeObserver) {
+        this._resizeObs = new ResizeObserver(() => this.resize());
+        this._resizeObs.observe(viewportEl);
+      }
     }
 
     _initThree() {
@@ -303,6 +312,7 @@
         torus: new THREE.TorusGeometry(1, 0.14, 8, 28),
         slashArc: new THREE.TorusGeometry(1, 0.11, 6, 16, Math.PI * 0.95),
         plane1: new THREE.PlaneGeometry(1, 1),
+        planeSeg: new THREE.PlaneGeometry(1, 1, 1, 12),
         ring: new THREE.RingGeometry(0.86, 1.0, 48),
       };
       this.matDarkIron = new THREE.MeshStandardMaterial({ color: 0x263143, roughness: 0.45, metalness: 0.72 });
@@ -379,7 +389,9 @@
 
     _updateCamera() {
       // Base distance calibrated so 1.0 zoom fits one 26x23 sector cleanly, and higher zoom shows ALL players!
-      const baseDist = (this.viewW / Math.max(1, this.viewH) < 1.32 ? 1020 : 915) * this.camZoom;
+      // Portrait / narrow phone screens pull the camera back so one full 26x23 sector still fits horizontally
+      const aspect = this.viewW / Math.max(1, this.viewH);
+      const baseDist = (aspect < 1.32 ? 1020 * Math.pow(Math.max(1, 1.2 / aspect), 0.72) : 915) * this.camZoom;
       const horiz = baseDist * Math.cos(this.camPitch);
       const vy = baseDist * Math.sin(this.camPitch);
       const sx = this.shakeTime > 0 ? (Math.random() - 0.5) * this.shakeAmp : 0;
@@ -424,6 +436,14 @@
     zoomBy(deltaY) {
       const maxZoom = Math.max(1.45, this.overviewZoom * 1.32);
       this.camZoomGoal = Math.max(0.46, Math.min(maxZoom, this.camZoomGoal + deltaY * 0.0011 * Math.max(0.85, this.camZoomGoal * 0.75)));
+      this.camZoom = this.camZoomGoal;
+      this._updateCamera();
+    }
+
+    /** Multiplicative zoom used by two-finger pinch on touch screens. */
+    zoomByFactor(f) {
+      const maxZoom = Math.max(1.45, this.overviewZoom * 1.32);
+      this.camZoomGoal = Math.max(0.46, Math.min(maxZoom, this.camZoomGoal * f));
       this.camZoom = this.camZoomGoal;
       this._updateCamera();
     }
@@ -676,6 +696,7 @@
         this.segLens.push(Math.hypot(x2 - x1, y2 - y1));
         this.segAngles.push(Math.atan2(y2 - y1, x2 - x1));
       }
+      this.pathTotalLen = this.segLens.reduce((a, b) => a + b, 0);
 
       // Sync hover box to tileSize
       this.hoverBox.scale.set((this.tileSize - 2) / 38, 1, (this.tileSize - 2) / 38);
@@ -1295,6 +1316,216 @@
     }
 
     // =========================================================================
+    // Living Sprite Animation Toolkit (GPU vertex deformation + procedural FX)
+    // =========================================================================
+    /**
+     * Pixel-art sprite material with per-actor GPU vertex deformation:
+     *  uLeg  = sweeps the lower body (walking legs / lunging stance)
+     *  uLean = skews the upper body (forward lean, recoil, wind-up)
+     *  uWave = rippling wobble (spell casting, ghosts, death dissolve)
+     */
+    _makeAnimSpriteMaterial(opts, sharedU = null) {
+      const mat = new THREE.MeshBasicMaterial(opts);
+      const u = sharedU || { uLeg: { value: 0 }, uLean: { value: 0 }, uWave: { value: 0 }, uPhase: { value: 0 } };
+      mat.userData.u = u;
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uLeg = u.uLeg;
+        shader.uniforms.uLean = u.uLean;
+        shader.uniforms.uWave = u.uWave;
+        shader.uniforms.uPhase = u.uPhase;
+        shader.vertexShader =
+          "uniform float uLeg;\nuniform float uLean;\nuniform float uWave;\nuniform float uPhase;\n" +
+          shader.vertexShader.replace(
+            "#include <begin_vertex>",
+            [
+              "vec3 transformed = vec3( position );",
+              "float hN = clamp( position.y + 0.5, 0.0, 1.0 );",
+              "float legM = clamp( 1.0 - hN * 2.6, 0.0, 1.0 );",
+              "transformed.x += uLeg * legM * legM;",
+              "transformed.x += uLean * hN * hN;",
+              "transformed.x += uWave * sin( hN * 10.0 + uPhase ) * hN;",
+            ].join("\n")
+          );
+      };
+      mat.customProgramCacheKey = () => "animSpriteV1";
+      return mat;
+    }
+
+    _getMagicCircleTexture() {
+      if (this._magicCircleTex) return this._magicCircleTex;
+      const c = document.createElement("canvas");
+      c.width = 128;
+      c.height = 128;
+      const g = c.getContext("2d");
+      g.translate(64, 64);
+      g.strokeStyle = "#ffffff";
+      g.lineWidth = 3;
+      g.beginPath();
+      g.arc(0, 0, 60, 0, Math.PI * 2);
+      g.stroke();
+      g.lineWidth = 2;
+      g.beginPath();
+      g.arc(0, 0, 50, 0, Math.PI * 2);
+      g.stroke();
+      g.beginPath();
+      g.arc(0, 0, 22, 0, Math.PI * 2);
+      g.stroke();
+      for (let k = 0; k < 2; k++) {
+        g.beginPath();
+        for (let i = 0; i <= 3; i++) {
+          const a = (k * Math.PI) / 3 + i * ((Math.PI * 2) / 3) - Math.PI / 2;
+          const x = Math.cos(a) * 48;
+          const y = Math.sin(a) * 48;
+          if (i === 0) g.moveTo(x, y);
+          else g.lineTo(x, y);
+        }
+        g.stroke();
+      }
+      g.lineWidth = 2.4;
+      for (let i = 0; i < 24; i++) {
+        const a = (i / 24) * Math.PI * 2;
+        const r2 = i % 3 === 0 ? 59 : 56;
+        g.beginPath();
+        g.moveTo(Math.cos(a) * 52, Math.sin(a) * 52);
+        g.lineTo(Math.cos(a) * r2, Math.sin(a) * r2);
+        g.stroke();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      if (THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
+      this._magicCircleTex = tex;
+      return tex;
+    }
+
+    /** Soft dust / smoke puffs (footsteps, boss stomps, cannon smoke). */
+    _spawnDustPuff(x, z, size = 1, colorHex = 0xc9b896, count = 2, y = 2) {
+      if (this.particles.length > 150) return;
+      for (let i = 0; i < count; i++) {
+        const m = new THREE.Mesh(
+          this.geo.sphere,
+          new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.5, depthWrite: false })
+        );
+        m.position.set(x + (Math.random() - 0.5) * 8 * size, y, z + (Math.random() - 0.5) * 8 * size);
+        this.fxGroup.add(m);
+        const a = Math.random() * Math.PI * 2;
+        const spd = (12 + Math.random() * 14) * size;
+        this.particles.push({
+          mesh: m,
+          vx: Math.cos(a) * spd,
+          vy: 8 + Math.random() * 12,
+          vz: Math.sin(a) * spd,
+          t: 0,
+          dur: 0.4 + Math.random() * 0.22,
+          gravity: -6,
+          baseScale: 2.4 * size,
+          grow: true,
+          maxOpacity: 0.5,
+        });
+      }
+    }
+
+    /** Brass shell casing ejected backwards from gunner heroes. */
+    _spawnShellCasing(x, y, z, aimAngle) {
+      if (this.particles.length > 150) return;
+      const m = new THREE.Mesh(this.geo.box1, new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 1 }));
+      m.position.set(x, y, z);
+      this.fxGroup.add(m);
+      const back = aimAngle + Math.PI + (Math.random() - 0.5) * 1.3;
+      this.particles.push({
+        mesh: m,
+        vx: Math.cos(back) * 38,
+        vy: 70 + Math.random() * 30,
+        vz: Math.sin(back) * 38,
+        t: 0,
+        dur: 0.5,
+        baseScale: 1.5,
+        spin: 24,
+      });
+    }
+
+    _isNearCamera(wx, wz, radius = 640) {
+      const dx = wx - this.camTarget.x;
+      const dz = wz - this.camTarget.z;
+      const r = radius * Math.max(1, this.camZoom);
+      return dx * dx + dz * dz < r * r && this.camZoom < 2.3;
+    }
+
+    _onCreepFootstep(rec, wx, wz, pid) {
+      if (!this._isNearCamera(wx, wz)) return;
+      if (rec.kind === "boss") {
+        this._spawnDustPuff(wx, wz, rec.isFinal ? 2.0 : 1.5, 0xb8a788, 4);
+        this._spawnShockwaveRing(wx, 2, wz, rec.isFinal ? 34 : 24, 0xd6c4a0, 0.28);
+        if (pid === this._myPid) {
+          this.shakeTime = Math.max(this.shakeTime, 0.06);
+          this.shakeAmp = Math.max(this.shakeAmp, rec.isFinal ? 3.2 : 1.8);
+        }
+      } else if (Math.random() < (rec.kind === "gallop" ? 0.5 : rec.kind === "tank" ? 0.45 : 0.26)) {
+        this._spawnDustPuff(wx, wz, rec.kind === "tank" ? 1.0 : 0.7, 0xc9b896, 1);
+      }
+    }
+
+    /** Detach a defeated (or leaked) creep and let it play a short death / escape animation. */
+    _beginCreepDeath(rec, leaked) {
+      rec.slowMesh.visible = false;
+      rec.shredRing.visible = false;
+      rec.stunGroup.visible = false;
+      rec.deathT = 0;
+      rec.leaked = leaked;
+      rec.deathDir = Math.random() < 0.5 ? -1 : 1;
+      rec.deathBaseY = rec.bodyGroup.position.y;
+      if (rec.flashMesh) {
+        rec.flashMesh.visible = true;
+        rec.flashMat.opacity = leaked ? 0.4 : 0.95;
+      }
+      this.dyingCreeps.push(rec);
+      const p = rec.group.position;
+      if (!leaked && this._isNearCamera(p.x, p.z, 900)) {
+        this._spawn3DBurst(p.x, 14 + rec.deathBaseY, p.z, rec.isBoss ? 0xfacc15 : 0xf8fafc, rec.isBoss ? 12 : 3, rec.isBoss ? 110 : 60);
+        if (rec.isBoss) this._spawnShockwaveRing(p.x, 4, p.z, rec.isFinal ? 70 : 48, 0xfacc15, 0.5);
+      }
+    }
+
+    _updateDyingCreeps(dt) {
+      for (let i = this.dyingCreeps.length - 1; i >= 0; i--) {
+        const r = this.dyingCreeps[i];
+        r.deathT += dt;
+        const dur = r.leaked ? 0.35 : r.isBoss ? 0.95 : 0.52;
+        const p = Math.min(1, r.deathT / dur);
+        if (p >= 1) {
+          this.scene.remove(r.group);
+          this.dyingCreeps.splice(i, 1);
+          continue;
+        }
+        const sz = r.spriteSize;
+        const fs = r.faceSign || 1;
+        if (r.leaked) {
+          const s = 1 - p;
+          r.spriteMesh.scale.set(sz * s * fs, sz * (1 + p * 0.5) * s, 1);
+          r.bodyGroup.position.y = r.deathBaseY + p * 18;
+        } else {
+          // Knock-up, topple over, squash and fade out
+          const up = Math.sin(Math.min(1, p * 1.7) * Math.PI) * (r.isBoss ? 9 : 14);
+          r.bodyGroup.position.y = r.deathBaseY + up;
+          r.spriteMesh.rotation.z = r.deathDir * Math.min(1, p * 1.4) * 1.45;
+          r.spriteMesh.scale.set(sz * fs * (1 + p * 0.18), sz * (1 - p * 0.4), 1);
+        }
+        r.spriteMesh.position.y = Math.abs(r.spriteMesh.scale.y) * 0.48;
+        r.bodyMat.opacity = 1 - p * p;
+        const u = r.bodyMat.userData.u;
+        if (u) {
+          u.uLeg.value = 0;
+          u.uLean.value = r.leaked ? 0 : -0.12 * p;
+          u.uWave.value = 0.06 * p;
+        }
+        if (r.flashMesh) {
+          r.flashMat.opacity = Math.max(0, (r.leaked ? 0.4 : 0.95) - p * 2.6);
+          r.flashMesh.scale.copy(r.spriteMesh.scale);
+          r.flashMesh.rotation.z = r.spriteMesh.rotation.z;
+          r.flashMesh.position.y = r.spriteMesh.position.y;
+        }
+      }
+    }
+
+    // =========================================================================
     // HD-2D Retro Korean MMORPG Pixel-Art Hero Units on 3D Faction Rune Bases!
     // =========================================================================
     _createTower3D(t, ox = 0, oz = 0, allowLight = true) {
@@ -1359,18 +1590,57 @@
       const spritePivot = new THREE.Group();
       tiltGroup.add(spritePivot);
 
+      const st = t.style || "bullet";
+      const animStyle =
+        st === "slash" || st === "glaive"
+          ? "slash"
+          : st === "ki" || st === "beam"
+          ? "ki"
+          : st === "bullet"
+          ? "gun"
+          : st === "cannon"
+          ? "cannon"
+          : st === "arrow"
+          ? "bow"
+          : "cast";
+
       const tex = this._getHeroSpriteTexture(t.bp_id);
-      const spriteMat = new THREE.MeshBasicMaterial({
+      const spriteMat = this._makeAnimSpriteMaterial({
         map: tex,
         color: 0xffffff,
         transparent: true,
         alphaTest: 0.16,
         side: THREE.DoubleSide,
       });
-      const spriteMesh = new THREE.Mesh(this.geo.plane1, spriteMat);
+      const spriteMesh = new THREE.Mesh(this.geo.planeSeg, spriteMat);
       spriteMesh.position.y = spriteSize * 0.48;
       spriteMesh.scale.set(spriteSize, spriteSize, 1);
       spritePivot.add(spriteMesh);
+
+      // Slash heroes leave glowing after-images when they lunge
+      const ghosts = [];
+      if (animStyle === "slash") {
+        for (let g = 0; g < 2; g++) {
+          const gm = new THREE.Mesh(
+            this.geo.plane1,
+            new THREE.MeshBasicMaterial({
+              map: tex,
+              color: accentHex,
+              transparent: true,
+              opacity: 0,
+              alphaTest: 0.04,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+              side: THREE.DoubleSide,
+            })
+          );
+          gm.position.set(0, spriteSize * 0.48, -0.6 - g * 0.3);
+          gm.scale.set(spriteSize, spriteSize, 1);
+          gm.visible = false;
+          spritePivot.add(gm);
+          ghosts.push(gm);
+        }
+      }
 
       // Volumetric 3D Muzzle / Cast Flash Star right in front of the pixel-art character's weapon!
       const muzzleFlash = new THREE.Group();
@@ -1386,6 +1656,40 @@
       muzzleFlash.add(mfCore, mfOuter);
       muzzleFlash.visible = false;
       tiltGroup.add(muzzleFlash);
+
+      // Spell-casters & ki fighters: rotating rune circle under their feet + converging charge sparks
+      let magicCircle = null;
+      let chargeOrbs = null;
+      if (animStyle === "cast" || animStyle === "ki") {
+        magicCircle = new THREE.Mesh(
+          this.geo.plane1,
+          new THREE.MeshBasicMaterial({
+            map: this._getMagicCircleTexture(),
+            color: accentHex,
+            transparent: true,
+            opacity: 0,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          })
+        );
+        magicCircle.rotation.x = -Math.PI * 0.5;
+        magicCircle.position.y = pedH + 0.45;
+        magicCircle.scale.setScalar(spriteSize * 0.8);
+        magicCircle.visible = false;
+        root.add(magicCircle);
+
+        chargeOrbs = new THREE.Group();
+        const orbMat = new THREE.MeshBasicMaterial({ color: accentHex, transparent: true, opacity: 0.95 });
+        const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        for (let k = 0; k < 4; k++) {
+          const orb = new THREE.Mesh(this.geo.octa, k % 2 ? coreMat : orbMat);
+          orb.scale.setScalar(1.9);
+          chargeOrbs.add(orb);
+        }
+        chargeOrbs.visible = false;
+        root.add(chargeOrbs);
+      }
 
       // 3. Orbiting 3D Mastery Crystals (+1..+6) circling hero shoulders
       const masteryGroup = new THREE.Group();
@@ -1416,16 +1720,6 @@
         root.add(aRing);
       }
 
-      const st = t.style || "bullet";
-      const animStyle =
-        st === "slash" || st === "glaive"
-          ? "slash"
-          : st === "ki" || st === "beam"
-          ? "ki"
-          : st === "bullet" || st === "cannon" || st === "arrow"
-          ? "gun"
-          : "cast";
-
       const weaponY = pedH + spriteSize * 0.46;
       return {
         group: root,
@@ -1445,6 +1739,13 @@
         spriteSize,
         animStyle,
         faceSign: 1,
+        ghosts,
+        magicCircle,
+        chargeOrbs,
+        lastFire: -1e9,
+        charge: 0,
+        castFlare: 0,
+        idleSeed: Math.random() * 10,
       };
     }
 
@@ -2290,30 +2591,33 @@
       tiltGroup.rotation.x = -0.58;
       bodyGroup.add(tiltGroup);
 
-      const bodyMat = new THREE.MeshBasicMaterial({
+      const bodyMat = this._makeAnimSpriteMaterial({
         map: this._getWorldSpriteTexture(spriteKey),
         color: 0xffffff,
         transparent: true,
         alphaTest: 0.16,
         side: THREE.DoubleSide,
       });
-      const spriteMesh = new THREE.Mesh(this.geo.plane1, bodyMat);
+      const spriteMesh = new THREE.Mesh(this.geo.planeSeg, bodyMat);
       spriteMesh.position.y = spriteSize * 0.48;
       spriteMesh.scale.set(spriteSize, spriteSize, 1);
       tiltGroup.add(spriteMesh);
 
       // Crisp white hit-flash overlay sprite (blinks cleanly on impact!)
-      const flashMat = new THREE.MeshBasicMaterial({
-        map: this._getWorldSpriteTexture(spriteKey),
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.0,
-        alphaTest: 0.18,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      const flashMesh = new THREE.Mesh(this.geo.plane1, flashMat);
+      const flashMat = this._makeAnimSpriteMaterial(
+        {
+          map: this._getWorldSpriteTexture(spriteKey),
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.0,
+          alphaTest: 0.18,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        },
+        bodyMat.userData.u
+      );
+      const flashMesh = new THREE.Mesh(this.geo.planeSeg, flashMat);
       flashMesh.position.set(0, spriteSize * 0.48, 0.4);
       flashMesh.scale.set(spriteSize * 1.04, spriteSize * 1.04, 1);
       flashMesh.visible = false;
@@ -2379,6 +2683,22 @@
         isAir,
         isBoss,
         isFinal,
+        kind: isAir
+          ? "air"
+          : isBoss
+          ? "boss"
+          : spriteKey === "creep_wolf"
+          ? "gallop"
+          : spriteKey === "creep_phantom"
+          ? "ghost"
+          : spriteKey === "creep_tank"
+          ? "tank"
+          : "walk",
+        walkPhase: Math.random() * Math.PI * 2,
+        lastStepS: 1,
+        spawnT: 1,
+        hitKick: 0,
+        lastDist: undefined,
       };
     }
 
@@ -2479,11 +2799,26 @@
           const p1 = new THREE.Vector3(wx1, startY, wz1);
           const p2 = new THREE.Vector3(wx2, 14, wz2);
 
-          if (tRec) tRec.recoil = 1.0;
+          if (tRec) {
+            tRec.recoil = 1.0;
+            tRec.lastFire = performance.now();
+            if (tRec.magicCircle) tRec.castFlare = 1.0;
+            if (this._isNearCamera(wx1, wz1)) {
+              const aimA = Math.atan2(wz2 - wz1, wx2 - wx1);
+              if (tRec.animStyle === "gun" && Math.random() < 0.65) {
+                this._spawnShellCasing(wx1, startY, wz1, aimA);
+              } else if (tRec.animStyle === "cannon") {
+                this._spawnDustPuff(wx1 + Math.cos(aimA) * 16, wz1 + Math.sin(aimA) * 16, 0.9, 0x9ca3af, 2, startY);
+              }
+            }
+          }
 
           if (ev.cid) {
             const cRec = this.creepMeshes.get(`${pid}:${ev.cid}`);
-            if (cRec) cRec.hitFlash = 0.085;
+            if (cRec) {
+              cRec.hitFlash = 0.085;
+              cRec.hitKick = Math.max(cRec.hitKick || 0, ev.crit ? 1 : 0.55);
+            }
           }
 
           if (ev.style === "beam" || ev.style === "lightning") {
@@ -2661,6 +2996,8 @@
       this.chains.length = 0;
       this.particles.length = 0;
       this.floats.length = 0;
+      for (const rec of this.dyingCreeps) this.scene.remove(rec.group);
+      this.dyingCreeps.length = 0;
       for (const rec of this.towerMeshes.values()) this.scene.remove(rec.group);
       this.towerMeshes.clear();
       for (const rec of this.creepMeshes.values()) this.scene.remove(rec.group);
@@ -2677,6 +3014,8 @@
       const standings = (meta && meta.standings) || [];
       const myPid = meta ? meta.myPid : ownLane ? ownLane.player_id : null;
       const buildersById = (meta && meta.buildersById) || null;
+      this._frameDt = Math.min(0.1, dtSec || 0.016);
+      this._myPid = myPid;
 
       // Smooth camera glide (when clicking a player card, Space, or Overview!) + shake
       let camDirty = false;
@@ -2728,6 +3067,7 @@
         this._syncTowers3D(lanes, myPid, dtSec, now);
         hoveredCreep = this._syncCreeps3D(lanes, uiState, now);
         this._syncHelpers3D(lanes, ownLane, myPid, uiState);
+        this._updateDyingCreeps(this._frameDt);
       } else {
         this.hoverBox.visible = false;
         this.rangeCircle.visible = false;
@@ -2801,39 +3141,143 @@
           const faceSign = rec.faceSign || 1;
 
           const sz = rec.spriteSize || 44;
+          const style = rec.animStyle;
+          const u = rec.spriteMat.userData.u;
           const phase = now * 0.0055 + t.id * 1.37;
           const idleBreath = Math.sin(phase) * 0.032;
 
+          // Predict the next shot from attack speed so heroes visibly WIND UP before every strike / spell
+          const spdMul = this.paused ? 0.0001 : Math.max(0.25, this.simSpeed || 1);
+          const period = 1000 / Math.max(0.2, (t.attack_speed || 1) * spdMul);
+          const sinceFire = now - (rec.lastFire || -1e9);
+          const inCombat = sinceFire < period * 2.4;
+          const windup = Math.min(280, period * 0.5);
+          const untilNext = period - sinceFire;
+          const chargeTarget =
+            inCombat && rec.recoil <= 0.05 && untilNext < windup ? Math.min(1, Math.max(0, 1 - untilNext / windup)) : 0;
+          rec.charge += (chargeTarget - rec.charge) * Math.min(1, dt * 18);
+          const c = rec.charge;
+          const isCaster = style === "cast" || style === "ki";
+
+          // Idle life: breathing, weight-shift sway, casters hover above their rune
+          let lean = Math.sin(phase * 0.5 + rec.idleSeed) * 0.03;
+          let leg = 0;
+          let wave = 0;
+          let liftY = isCaster ? 1.6 + Math.sin(phase * 0.8) * 1.6 : 0;
+          let scaleX = 1;
+          let scaleY = 1 + idleBreath;
+          let rotZ = 0;
+          let dist = 0;
+
+          // Wind-up / charge (anticipation)
+          if (c > 0.01) {
+            if (style === "slash") {
+              lean -= 0.17 * c;
+              rotZ += faceSign * 0.16 * c;
+              scaleY *= 1 - 0.07 * c;
+              scaleX *= 1 + 0.05 * c;
+              dist -= 2.2 * c;
+            } else if (style === "bow") {
+              lean -= 0.1 * c;
+              scaleX *= 1 - 0.06 * c;
+            } else if (style === "gun" || style === "cannon") {
+              lean -= 0.045 * c;
+              scaleY *= 1 - 0.03 * c;
+            } else {
+              liftY += 5.5 * c;
+              wave = 0.025 * c;
+              scaleY *= 1 + 0.05 * c;
+            }
+          }
+
+          // Release / strike
           if (rec.recoil > 0) {
-            rec.recoil = Math.max(0, rec.recoil - dt * 7.2);
+            rec.recoil = Math.max(0, rec.recoil - dt * (style === "slash" ? 5.4 : 7.0));
             const p = 1 - rec.recoil;
-            const wave = Math.sin(p * Math.PI);
-            const isGun = rec.animStyle === "gun";
+            const w = Math.sin(p * Math.PI);
+            if (style === "gun") {
+              dist -= w * 3.6;
+              lean -= w * 0.1;
+              scaleX *= 1 + w * 0.06;
+            } else if (style === "cannon") {
+              dist -= w * 6.0;
+              lean -= w * 0.17;
+              scaleY *= 1 - w * 0.1;
+              scaleX *= 1 + w * 0.1;
+            } else if (style === "bow") {
+              lean += w * 0.11;
+              scaleX *= 1 + w * 0.08;
+            } else if (style === "slash") {
+              dist += w * 9.0;
+              lean += w * 0.27;
+              rotZ -= faceSign * w * 0.3;
+              scaleX *= 1 + w * 0.18;
+              scaleY *= 1 - w * 0.06;
+              liftY += w * 3.5;
+              leg = w * 0.12;
+            } else {
+              lean += w * 0.15;
+              wave = 0.05 * w;
+              scaleY *= 1 + w * 0.06;
+              liftY += (1 - p) * 4.0;
+            }
+          }
 
-            const dist = isGun ? -wave * 3.4 : wave * 6.2;
-            rec.billboard.position.x = Math.cos(ang) * dist;
-            rec.billboard.position.z = Math.sin(ang) * dist;
+          rec.billboard.position.x = Math.cos(ang) * dist;
+          rec.billboard.position.z = Math.sin(ang) * dist;
+          rec.billboard.position.y = rec.baseH + liftY;
+          const sxF = sz * scaleX * faceSign;
+          const syF = sz * scaleY;
+          rec.spriteMesh.scale.set(sxF, syF, 1);
+          rec.spriteMesh.position.y = syF * 0.48;
+          rec.spritePivot.rotation.z = rotZ;
+          u.uLean.value = lean;
+          u.uLeg.value = leg;
+          u.uWave.value = wave;
+          u.uPhase.value = now * 0.02;
 
-            const sx = sz * (1 + wave * (isGun ? 0.08 : 0.16)) * faceSign;
-            const sy = sz * (1 - wave * 0.07 + idleBreath);
-            rec.spriteMesh.scale.set(sx, sy, 1);
-            rec.spriteMesh.position.y = sy * 0.48 + (isGun ? 0 : wave * 3.2);
-            rec.spritePivot.rotation.z = isGun ? faceSign * wave * 0.14 : -faceSign * wave * 0.24;
-
-            if (rec.muzzleFlash) {
+          if (rec.muzzleFlash) {
+            const showFlash = rec.recoil > 0.34 && style !== "slash";
+            const kiCharge = style === "ki" && c > 0.25;
+            rec.muzzleFlash.visible = showFlash || kiCharge;
+            if (rec.muzzleFlash.visible) {
               rec.muzzleFlash.position.x = faceSign * sz * 0.38;
-              rec.muzzleFlash.visible = rec.recoil > 0.34;
-              rec.muzzleFlash.scale.setScalar(0.75 + rec.recoil * 0.78);
+              rec.muzzleFlash.scale.setScalar(showFlash ? 0.75 + rec.recoil * 0.78 : 0.25 + c * 0.55);
               rec.muzzleFlash.rotation.z = now * 0.04;
             }
-          } else {
-            rec.billboard.position.x = 0;
-            rec.billboard.position.z = 0;
-            const sy = sz * (1 + idleBreath);
-            rec.spriteMesh.scale.set(sz * faceSign, sy, 1);
-            rec.spriteMesh.position.y = sy * 0.48;
-            rec.spritePivot.rotation.z = 0;
-            if (rec.muzzleFlash) rec.muzzleFlash.visible = false;
+          }
+          if (rec.magicCircle) {
+            rec.castFlare = Math.max(0, (rec.castFlare || 0) - dt * 2.6);
+            const op = Math.max(c * 0.85, rec.castFlare * 0.95, inCombat ? 0.14 : 0);
+            rec.magicCircle.material.opacity = op;
+            rec.magicCircle.visible = op > 0.02;
+            rec.magicCircle.rotation.z += dt * (1.2 + c * 5 + rec.castFlare * 6);
+            rec.magicCircle.scale.setScalar(sz * (0.7 + c * 0.25 + rec.castFlare * 0.55));
+          }
+          if (rec.chargeOrbs) {
+            const vis = c > 0.05;
+            rec.chargeOrbs.visible = vis;
+            if (vis) {
+              rec.chargeOrbs.rotation.y += dt * (4 + c * 10);
+              const r = 17 * (1 - c * 0.75);
+              const n = rec.chargeOrbs.children.length;
+              rec.chargeOrbs.children.forEach((o, i) => {
+                const a = (i / n) * Math.PI * 2;
+                o.position.set(Math.cos(a) * r, Math.sin(now * 0.01 + i) * 2.5, Math.sin(a) * r);
+              });
+              rec.chargeOrbs.position.set(rec.billboard.position.x, rec.baseH + liftY + sz * 0.5, rec.billboard.position.z);
+            }
+          }
+          if (rec.ghosts && rec.ghosts.length) {
+            const gw = rec.recoil > 0 ? Math.sin((1 - rec.recoil) * Math.PI) : 0;
+            rec.ghosts.forEach((gm, gi) => {
+              gm.visible = gw > 0.05;
+              if (!gm.visible) return;
+              gm.material.opacity = gw * (0.55 - gi * 0.2);
+              gm.scale.set(sxF, syF, 1);
+              gm.position.x = -faceSign * (gi + 1) * gw * 7.5;
+              gm.position.y = syF * 0.48;
+            });
           }
           for (const ap of rec.animParts || []) {
             if (ap.kind === "spinY") ap.mesh.rotation.y += dt * ap.speed;
@@ -2880,12 +3324,82 @@
           c._rx = wx;
           c._ry = wz;
           c._pid = pid;
-          const baseY = rec.isAir ? 36 + Math.sin(now * 0.008 + c.id) * 4.5 : 0;
-          const bob = rec.isAir || c.stun ? 0 : Math.abs(Math.sin(now * 0.016 + c.id)) * 3.2;
+          if (rec.lastDist === undefined && c.dist < 60) {
+            // Freshly spawned from the portal -> elastic pop-in + portal flash ring
+            rec.spawnT = 0;
+            if (this._isNearCamera(wx, wz)) this._spawnShockwaveRing(wx, 3, wz, rec.isBoss ? 40 : 22, 0xa855f7, 0.32);
+          }
+          rec.lastDist = interpDist;
+
+          // ---- Procedural locomotion: walk cycle, gallop, heavy boss stomp, flying flap, ghost float ----
+          const dtF = this._frameDt;
+          const simMul = this.paused ? 0 : Math.max(0.25, this.simSpeed || 1);
+          const moving = !c.stun && !this.paused;
+          const kind = rec.kind;
+          if (moving) {
+            const kindRate = kind === "boss" ? 0.55 : kind === "gallop" ? 1.35 : kind === "tank" ? 0.7 : 1;
+            rec.walkPhase += dtF * (3.2 + (c.spd || 60) * 0.075) * simMul * kindRate;
+          }
+          const sPh = Math.sin(rec.walkPhase);
+          let hop = 0;
+          let leg = 0;
+          let lean = 0.05;
+          let wave = 0;
+          let rotZ = 0;
+          let sxM = 1;
+          let syM = 1;
+          let baseY = 0;
+          if (kind === "air") {
+            baseY = 34 + Math.sin(now * 0.004 + c.id) * 4.5;
+            const flap = Math.sin(now * 0.022 * Math.max(1, simMul * 0.7) + c.id);
+            sxM = 1 + flap * 0.07;
+            syM = 1 - flap * 0.05;
+            rotZ = Math.sin(now * 0.003 + c.id) * 0.12;
+            lean = 0.08;
+            wave = 0.02 * flap;
+          } else if (kind === "ghost") {
+            baseY = 6 + Math.sin(now * 0.005 + c.id) * 3;
+            wave = 0.05;
+            lean = 0.1;
+            rotZ = Math.sin(now * 0.003 + c.id) * 0.05;
+          } else if (moving) {
+            const amp = kind === "boss" ? 2.6 : kind === "gallop" ? 5.0 : kind === "tank" ? 1.2 : 3.4;
+            hop = Math.abs(sPh) * amp;
+            const contact = 1 - Math.abs(sPh);
+            syM = 1 - contact * (kind === "boss" ? 0.08 : 0.06) + (1 - contact) * 0.03;
+            sxM = 1 + contact * (kind === "boss" ? 0.06 : 0.04);
+            leg = sPh * (kind === "gallop" ? 0.16 : kind === "tank" ? 0.04 : 0.11);
+            lean = kind === "gallop" ? 0.12 : kind === "boss" ? 0.04 : 0.06;
+            rotZ = sPh * (kind === "boss" ? 0.05 : kind === "tank" ? 0.02 : 0.075);
+            const stepS = sPh >= 0 ? 1 : -1;
+            if (stepS !== rec.lastStepS) {
+              rec.lastStepS = stepS;
+              this._onCreepFootstep(rec, wx, wz, pid);
+            }
+          } else if (c.stun) {
+            rotZ = Math.sin(now * 0.02 + c.id) * 0.18;
+            syM = 0.94;
+            sxM = 1.04;
+            lean = -0.04;
+          }
+          // Hit knock-back reaction
+          if (rec.hitKick > 0) {
+            rec.hitKick = Math.max(0, rec.hitKick - dtF * 6.5);
+            lean -= rec.hitKick * 0.22;
+            sxM *= 1 + rec.hitKick * 0.1;
+            syM *= 1 - rec.hitKick * 0.08;
+          }
+          // Elastic spawn pop-in
+          let spawnS = 1;
+          if (rec.spawnT < 1) {
+            rec.spawnT = Math.min(1, rec.spawnT + dtF * 3.2 * Math.max(1, simMul * 0.8));
+            const s = rec.spawnT;
+            spawnS = Math.max(0.05, 1 - Math.pow(1 - s, 3) * Math.cos(s * Math.PI * 2.5));
+          }
 
           const yaw = Math.atan2(camPos.x - wx, camPos.z - wz);
           rec.group.position.set(wx, 0, wz);
-          rec.bodyGroup.position.y = baseY + bob;
+          rec.bodyGroup.position.y = baseY + hop;
           rec.bodyGroup.rotation.y = yaw;
           if (rec.tiltGroup) rec.tiltGroup.rotation.x = -this.camPitch * 0.60;
 
@@ -2893,16 +3407,25 @@
           if (screenRightDot < -0.08) rec.faceSign = -1;
           else if (screenRightDot > 0.08) rec.faceSign = 1;
           const faceSign = rec.faceSign || 1;
-          const sz = rec.spriteSize || 38;
-          const hopSquash = c.stun ? 1.0 : 1 + Math.sin(now * 0.016 + c.id) * 0.04;
-          rec.spriteMesh.scale.set(sz * faceSign, sz * hopSquash, 1);
-          rec.spriteMesh.position.y = sz * hopSquash * 0.48;
+          const sz = (rec.spriteSize || 38) * spawnS;
+          const sxW = sz * sxM;
+          const syW = sz * syM;
+          rec.spriteMesh.scale.set(sxW * faceSign, syW, 1);
+          rec.spriteMesh.position.y = syW * 0.48;
+          rec.spriteMesh.rotation.z = rotZ;
+          const au = rec.bodyMat.userData.u;
+          au.uLeg.value = leg;
+          au.uLean.value = lean;
+          au.uWave.value = wave;
+          au.uPhase.value = now * 0.012 + c.id;
+          if (kind === "ghost") rec.bodyMat.opacity = 0.72 + 0.2 * Math.sin(now * 0.006 + c.id);
 
           if (rec.hitFlash > 0) {
             rec.hitFlash = Math.max(0, rec.hitFlash - 0.016);
             rec.flashMesh.visible = rec.hitFlash > 0;
-            rec.flashMesh.scale.set(sz * 1.06 * faceSign, sz * 1.06 * hopSquash, 1);
-            rec.flashMesh.position.y = sz * hopSquash * 0.48;
+            rec.flashMesh.scale.set(sxW * 1.06 * faceSign, syW * 1.06, 1);
+            rec.flashMesh.position.y = syW * 0.48;
+            rec.flashMesh.rotation.z = rotZ;
             rec.flashMat.opacity = Math.min(0.92, rec.hitFlash * 11);
           } else if (rec.flashMesh) {
             rec.flashMesh.visible = false;
@@ -2914,9 +3437,9 @@
           rec.stunGroup.visible = !!c.stun;
           if (c.stun) rec.stunGroup.rotation.y = now * 0.008;
 
-          const headY = baseY + sz * 0.94;
+          const headY = baseY + hop + sz * 0.94;
           const [sx, sy, szNdc] = this.projectToScreen(wx, headY, wz);
-          const [cx2, cy2] = this.projectToScreen(wx, baseY + sz * 0.45, wz);
+          const [cx2, cy2] = this.projectToScreen(wx, baseY + hop + sz * 0.45, wz);
           c._sx = sx;
           c._sy = sy;
           c._szNdc = szNdc;
@@ -2935,8 +3458,12 @@
 
       for (const [key, rec] of this.creepMeshes.entries()) {
         if (!seen.has(key)) {
-          this.scene.remove(rec.group);
           this.creepMeshes.delete(key);
+          if (rec.lastDist !== undefined && this.dyingCreeps.length < 70) {
+            this._beginCreepDeath(rec, rec.lastDist >= this.pathTotalLen - 30);
+          } else {
+            this.scene.remove(rec.group);
+          }
         }
       }
       return hovered;
@@ -3106,13 +3633,18 @@
           this.particles.splice(i, 1);
           continue;
         }
-        pt.vy -= 190 * dt;
+        pt.vy -= (pt.gravity !== undefined ? pt.gravity : 190) * dt;
         pt.mesh.position.x += pt.vx * dt;
         pt.mesh.position.y = Math.max(1, pt.mesh.position.y + pt.vy * dt);
         pt.mesh.position.z += pt.vz * dt;
         const a = 1 - pt.t / pt.dur;
-        pt.mesh.material.opacity = a;
-        pt.mesh.scale.setScalar(Math.max(0.2, 2.7 * a));
+        pt.mesh.material.opacity = a * (pt.maxOpacity || 1);
+        if (pt.grow) pt.mesh.scale.setScalar(pt.baseScale * (1 + (pt.t / pt.dur) * 1.6));
+        else pt.mesh.scale.setScalar(Math.max(0.2, (pt.baseScale || 2.7) * a));
+        if (pt.spin) {
+          pt.mesh.rotation.x += pt.spin * dt;
+          pt.mesh.rotation.z += pt.spin * 0.7 * dt;
+        }
       }
     }
 
@@ -3377,7 +3909,7 @@
       }
 
       // 7. Clickable Unified World Radar Minimap (bottom-right of 3D viewport when multi-player!)
-      if (multi && this.viewW >= 540 && this.viewH >= 340) {
+      if (multi && this.viewW >= 330 && this.viewH >= 300) {
         this._drawUnifiedWorldMinimap(ctx, lanes, myPid);
       } else {
         this.minimapRect = null;
@@ -3385,12 +3917,14 @@
 
       // 8. Subtle Unified World Camera Controls Hint (bottom-left of 3D stage)
       ctx.fillStyle = "rgba(203, 213, 225, 0.62)";
-      ctx.font = "10.5px sans-serif";
+      ctx.font = this.viewW < 620 ? "9.5px sans-serif" : "10.5px sans-serif";
       ctx.textAlign = "left";
       ctx.fillText(
-        "🖱️ 좌드래그/WASD/방향키: 맵 이동 · 휠: 줌(전체 전장) · 우클릭드래그: 3D 회전 · [Space]: 내 진영 · [G]: 전체 보기",
-        12,
-        this.viewH - 10
+        this.isTouchUI
+          ? "👆 드래그: 이동 · 두 손가락: 줌 · 탭: 선택/건설 · 길게 누르기: 취소"
+          : "🖱️ 좌드래그/WASD/방향키: 맵 이동 · 휠: 줌(전체 전장) · 우클릭드래그: 3D 회전 · [Space]: 내 진영 · [G]: 전체 보기",
+        10,
+        this.viewH - 9
       );
 
       ctx.restore();
@@ -3398,8 +3932,9 @@
 
     _drawUnifiedWorldMinimap(ctx, lanes, myPid) {
       const aspect = this.worldSpanX / Math.max(1, this.worldSpanZ);
-      const maxW = 176;
-      const maxH = 148;
+      const compactMap = this.viewW < 700;
+      const maxW = compactMap ? 112 : 176;
+      const maxH = compactMap ? 96 : 148;
       let mw = maxW;
       let mh = mw / aspect;
       if (mh > maxH) {

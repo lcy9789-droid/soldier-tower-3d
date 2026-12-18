@@ -484,6 +484,7 @@
       // Smoothly glide camera on the unified map right over the clicked player's fortress!
       app.overviewActive = false;
       if (app.renderer) app.renderer.focusPlayer(targetPid, false, 1.0);
+      document.querySelector(".battle-main")?.classList.remove("sidebar-open");
       updateCameraLocationBanner();
     });
     updateCameraLocationBanner();
@@ -538,6 +539,78 @@
   function getBoardPos(ev) {
     if (!app.renderer) return null;
     return app.renderer.screenToBoard(ev.clientX, ev.clientY);
+  }
+
+  /** Shared mouse-click / touch-tap handler on the unified 3D board. */
+  function handleBoardTap(clientX, clientY, opts = {}) {
+    if (!app.gameState || !app.renderer) return;
+    const viewport = document.getElementById("game-viewport");
+    const rect = viewport.getBoundingClientRect();
+    if (app.renderer.hitTestMinimap(clientX - rect.left, clientY - rect.top)) return;
+
+    const lanes = getAllLanes();
+    const ownLane = getOwnLane();
+    const pos = app.renderer.screenToBoard(clientX, clientY);
+    if (!pos) return;
+
+    // 1. Build mode on YOUR OWN sector -> place tower (touch: 1st tap previews, 2nd tap on same tile builds)
+    if (app.uiState.isOwnLane && app.uiState.buildBlueprint && pos.playerId === app.clientId) {
+      if (opts.touch) {
+        const pend = app.touchPendingTile;
+        if (!pend || pend.col !== pos.col || pend.row !== pos.row) {
+          app.touchPendingTile = { col: pos.col, row: pos.row };
+          app.uiState.hoverTile = { playerId: pos.playerId, col: pos.col, row: pos.row };
+          app.uiState.hoverPx = { x: pos.x, y: pos.y };
+          UI.toast("📍 같은 칸을 한 번 더 탭하면 건설합니다");
+          return;
+        }
+        app.touchPendingTile = null;
+      }
+      send({
+        type: "build_tower",
+        tower_id: app.uiState.buildBlueprint.id,
+        col: pos.col,
+        row: pos.row,
+      });
+      return;
+    }
+
+    // 2. Tapped an existing tower on ANY player's sector (inspect rivals or manage own!)
+    if (pos.playerId) {
+      const targetLane = lanes.find((l) => l.player_id === pos.playerId);
+      if (targetLane) {
+        const clickedTower = targetLane.towers.find((t) => t.col === pos.col && t.row === pos.row);
+        if (clickedTower) {
+          app.uiState.selectedTowerId = clickedTower.id;
+          app.uiState.selectedTowerPid = targetLane.player_id;
+          refreshCommandDock();
+          return;
+        }
+      }
+    }
+
+    // 3. Tapped a creep on YOUR OWN sector -> Focus Fire (점사)!
+    if (app.uiState.isOwnLane && ownLane) {
+      let bestCreep = null;
+      let bestDist = opts.touch ? 40 : 32;
+      for (const c of ownLane.creeps) {
+        if (c._cx === undefined) continue;
+        const d = Math.hypot(pos.screenX - c._cx, pos.screenY - c._cy);
+        if (d < bestDist) {
+          bestDist = d;
+          bestCreep = c;
+        }
+      }
+      if (bestCreep) {
+        send({ type: "set_focus", creep_id: bestCreep.id });
+        UI.toast(`🎯 점사 타깃 지정: ${bestCreep.name}`);
+        return;
+      }
+    }
+
+    app.uiState.selectedTowerId = null;
+    app.uiState.selectedTowerPid = null;
+    refreshCommandDock();
   }
 
   function bindEvents() {
@@ -845,63 +918,126 @@
         return; // Left-drag panned the unified map; don't accidentally click/build!
       }
       if (ev.altKey || !app.gameState) return;
-      const rect = viewport.getBoundingClientRect();
-      if (app.renderer && app.renderer.hitTestMinimap(ev.clientX - rect.left, ev.clientY - rect.top)) {
-        return;
+      handleBoardTap(ev.clientX, ev.clientY, { touch: false });
+    });
+
+    // ---------------------------------------------------------------------
+    // Mobile Touch Controls: 1-finger drag = pan, pinch = zoom, tap = select/build
+    // (build needs a 2nd tap on the same tile to confirm), long-press = cancel
+    // ---------------------------------------------------------------------
+    const touch = { mode: null, startX: 0, startY: 0, lastX: 0, lastY: 0, moved: false, startTime: 0, pinchDist: 0, midX: 0, midY: 0, longTimer: null };
+    const tDist = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    viewport.addEventListener("touchstart", (ev) => {
+      if (!app.renderer) return;
+      ev.preventDefault();
+      clearTimeout(touch.longTimer);
+      if (ev.touches.length === 1) {
+        const t0 = ev.touches[0];
+        const rect = viewport.getBoundingClientRect();
+        const mm = app.renderer.hitTestMinimap(t0.clientX - rect.left, t0.clientY - rect.top);
+        touch.mode = mm ? "minimap" : "pan";
+        if (mm) {
+          app.overviewActive = false;
+          app.renderer.panToWorldPoint(mm.wx, mm.wz, true);
+          updateCameraLocationBanner();
+        }
+        touch.startX = touch.lastX = t0.clientX;
+        touch.startY = touch.lastY = t0.clientY;
+        touch.moved = false;
+        touch.startTime = performance.now();
+        touch.longTimer = null;
+      } else if (ev.touches.length >= 2) {
+        const a = ev.touches[0];
+        const b = ev.touches[1];
+        touch.mode = "pinch";
+        touch.moved = true;
+        touch.pinchDist = tDist(a, b);
+        touch.midX = (a.clientX + b.clientX) / 2;
+        touch.midY = (a.clientY + b.clientY) / 2;
       }
+    }, { passive: false });
 
-      const lanes = getAllLanes();
-      const ownLane = getOwnLane();
-      const pos = getBoardPos(ev);
-      if (!pos) return;
-
-      // 1. If in build mode & clicked on YOUR OWN sector -> place tower!
-      if (app.uiState.isOwnLane && app.uiState.buildBlueprint && pos.playerId === app.clientId) {
-        send({
-          type: "build_tower",
-          tower_id: app.uiState.buildBlueprint.id,
-          col: pos.col,
-          row: pos.row,
-        });
-        return;
+    viewport.addEventListener("touchmove", (ev) => {
+      if (!app.renderer) return;
+      ev.preventDefault();
+      if (touch.mode === "minimap" && ev.touches.length === 1) {
+        const rect = viewport.getBoundingClientRect();
+        const mm = app.renderer.hitTestMinimap(ev.touches[0].clientX - rect.left, ev.touches[0].clientY - rect.top);
+        if (mm) {
+          app.renderer.panToWorldPoint(mm.wx, mm.wz, true);
+          updateCameraLocationBanner();
+        }
+      } else if (touch.mode === "pan" && ev.touches.length === 1) {
+        const t0 = ev.touches[0];
+        if (!touch.moved && Math.hypot(t0.clientX - touch.startX, t0.clientY - touch.startY) > 9) {
+          touch.moved = true;
+          clearTimeout(touch.longTimer);
+          app.overviewActive = false;
+        }
+        if (touch.moved) {
+          app.renderer.panByScreen(t0.clientX - touch.lastX, t0.clientY - touch.lastY);
+          updateCameraLocationBanner();
+        }
+        touch.lastX = t0.clientX;
+        touch.lastY = t0.clientY;
+      } else if (touch.mode === "pinch" && ev.touches.length >= 2) {
+        const a = ev.touches[0];
+        const b = ev.touches[1];
+        const d = tDist(a, b);
+        if (touch.pinchDist > 0 && d > 0) app.renderer.zoomByFactor(touch.pinchDist / d);
+        touch.pinchDist = d;
+        const mx = (a.clientX + b.clientX) / 2;
+        const my = (a.clientY + b.clientY) / 2;
+        app.renderer.panByScreen(mx - touch.midX, my - touch.midY);
+        touch.midX = mx;
+        touch.midY = my;
+        app.overviewActive = false;
+        updateCameraLocationBanner();
       }
+    }, { passive: false });
 
-      // 2. Check if clicked an existing tower on ANY player's sector (inspect rivals or manage own!)
-      if (pos.playerId) {
-        const targetLane = lanes.find((l) => l.player_id === pos.playerId);
-        if (targetLane) {
-          const clickedTower = targetLane.towers.find((t) => t.col === pos.col && t.row === pos.row);
-          if (clickedTower) {
-            app.uiState.selectedTowerId = clickedTower.id;
-            app.uiState.selectedTowerPid = targetLane.player_id;
-            refreshCommandDock();
-            return;
-          }
+    viewport.addEventListener("touchend", (ev) => {
+      ev.preventDefault();
+      clearTimeout(touch.longTimer);
+      if (touch.mode === "pan" && !touch.moved && ev.touches.length === 0) {
+        const held = performance.now() - touch.startTime;
+        if (held < 550) {
+          handleBoardTap(touch.startX, touch.startY, { touch: true });
+        } else {
+          // Long-press = right-click: cancel build mode / deselect tower
+          app.uiState.buildBlueprint = null;
+          app.uiState.selectedTowerId = null;
+          app.uiState.selectedTowerPid = null;
+          app.uiState.hoverTile = null;
+          app.touchPendingTile = null;
+          refreshCommandDock();
+          if (navigator.vibrate) navigator.vibrate(15);
+          UI.toast("선택 · 건설 모드 취소");
         }
       }
-
-      // 3. Check if clicked a 3D creep on YOUR OWN sector -> set Focus Fire (점사)!
-      if (app.uiState.isOwnLane && ownLane) {
-        let bestCreep = null;
-        let bestDist = 32;
-        for (const c of ownLane.creeps) {
-          if (c._cx === undefined) continue;
-          const d = Math.hypot(pos.screenX - c._cx, pos.screenY - c._cy);
-          if (d < bestDist) {
-            bestDist = d;
-            bestCreep = c;
-          }
-        }
-        if (bestCreep) {
-          send({ type: "set_focus", creep_id: bestCreep.id });
-          UI.toast(`🎯 점사 타깃 지정: ${bestCreep.name}`);
-          return;
-        }
+      if (ev.touches.length === 0) {
+        touch.mode = null;
+      } else if (ev.touches.length === 1) {
+        // Lifted one finger of a pinch: keep panning with the remaining finger (never fire a tap)
+        const t0 = ev.touches[0];
+        touch.mode = "pan";
+        touch.moved = true;
+        touch.lastX = t0.clientX;
+        touch.lastY = t0.clientY;
       }
+    }, { passive: false });
+    viewport.addEventListener("touchcancel", () => {
+      clearTimeout(touch.longTimer);
+      touch.mode = null;
+    });
 
-      app.uiState.selectedTowerId = null;
-      app.uiState.selectedTowerPid = null;
-      refreshCommandDock();
+    // Mobile standings / chat drawer
+    const battleMain = document.querySelector(".battle-main");
+    document.getElementById("btn-toggle-standings")?.addEventListener("click", () => {
+      battleMain.classList.toggle("sidebar-open");
+    });
+    document.getElementById("sidebar-backdrop")?.addEventListener("click", () => {
+      battleMain.classList.remove("sidebar-open");
     });
 
     // Keyboard shortcuts (including smooth WASD / Arrow-key RTS panning across the unified world!)
@@ -1041,6 +1177,11 @@
       document.getElementById("game-viewport"),
       document.getElementById("hud-overlay")
     );
+    const isTouch =
+      (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) || "ontouchstart" in window || navigator.maxTouchPoints > 0;
+    app.isTouch = !!isTouch;
+    app.renderer.isTouchUI = app.isTouch;
+    document.body.classList.toggle("touch-ui", app.isTouch);
     bindEvents();
     restoreSessionOnBoot();
     fetchLeaderboard();

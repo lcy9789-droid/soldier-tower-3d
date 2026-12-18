@@ -822,6 +822,8 @@
 
       const t = selectedTowerId ? lane.towers.find((x) => x.id === selectedTowerId) : null;
       box._tid = t ? t.id : null;
+      const inspSection = box.closest(".dock-inspector");
+      if (inspSection) inspSection.classList.toggle("insp-active", !!t);
       if (!t) {
         if (box.dataset.sig !== "empty") {
           box.dataset.sig = "empty";
