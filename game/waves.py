@@ -208,27 +208,25 @@ def _build_waves() -> list[WaveDef]:
         is_fortified = armor_type == "fortified"
 
         # Anchored directly to Official Soldier TD v7.5 base HP curve (uhpm, 15 mobs/wave),
-        # starting at 1.00x Official HP on W1-W10 and scaling cleanly to match mid/late-game
-        # splash, multishot, armor shred, aura, racial trait, lumber, and Bonus 6-8 scaling.
+        # calibrated cleanly for upgrade-free progression (10->30->90->270->810->1810G + shared Slow/Shred + Lumber).
         official_unit_hp = float(_OFFICIAL_STD75_BASE_HP[idx])
         synergy_mult = (
             1.00
-            + 0.020 * max(0, w - 1)
-            + 0.00055 * (max(0, w - 18) ** 2)
-            + 0.0032 * (max(0, w - 52) ** 2)
+            + 0.015 * max(0, w - 1)
+            + 0.00038 * (max(0, w - 20) ** 2)
         )
 
         # Official Soldier TD wave has 15 mobs; W75 Final Boss uses Lord of the Ogres (99,750 base HP)
-        total_hp = (official_unit_hp * 15.0) * synergy_mult if not is_final else official_unit_hp * 4.4 * synergy_mult
+        total_hp = (official_unit_hp * 15.0) * synergy_mult if not is_final else official_unit_hp * 2.2 * synergy_mult
 
-        # Smooth armor anchored to Official Soldier TD v7.5 (2 at W1 -> 10 at W67) + endgame scaling to ~28 at W75
-        base_armor = round(max(0.0, 1.5 + (w - 1) * 0.24 + (w ** 1.18) * 0.025), 1)
+        # Smooth armor curve suited to shared Armor-Reduction Aura (-9 / -13.5) without per-unit Mastery bloat
+        base_armor = round(max(0.0, 1.5 + (w - 1) * 0.16 + (w ** 1.12) * 0.012), 1)
         if is_final:
-            base_armor = round(base_armor + 5.0, 1)
+            base_armor = round(base_armor + 3.0, 1)
         elif is_boss:
-            base_armor = round(base_armor + 2.0, 1)
+            base_armor = round(base_armor + 1.0, 1)
         elif is_fortified:
-            base_armor = round(base_armor * 1.12 + 1.0, 1)
+            base_armor = round(base_armor * 0.90, 1)
         elif armor_type == "unarmored":
             base_armor = round(base_armor * 0.65, 1)
 
@@ -243,9 +241,8 @@ def _build_waves() -> list[WaveDef]:
             bounty = unit_bounty  # Exact 3,000G (Lord of the Ogres Boss)
         elif is_boss:
             count = 1
-            # Single tough boss carrying the exact 15-mob wave bounty (15G / 30G / 45G / ... / 1,200G)
-            # Hero armor already halves Piercing/Magic/Siege damage, so 0.58x raw HP yields true ~1.2x Boss EHP!
-            hp = int(total_hp * 0.58)
+            # Hero armor halves Piercing/Magic/Siege damage; 0.48x keeps single-type races fair yet tense
+            hp = int(total_hp * 0.48)
             speed = 88.0
             spawn_interval = 1.5
             life_cost = 6
@@ -258,7 +255,7 @@ def _build_waves() -> list[WaveDef]:
                 speed = 148.0 if is_fast else 132.0
                 spawn_interval = 0.28
             elif is_fortified:
-                hp = int(hp * 0.80)
+                hp = int(hp * 0.72)
                 speed = 104.0
                 spawn_interval = 0.64
             else:

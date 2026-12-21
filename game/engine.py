@@ -20,6 +20,7 @@ from .builders import (
     BuilderDef,
     TowerBlueprint,
     get_builder,
+    get_tower_blueprint,
 )
 from .constants import (
     DEFAULT_LIVES,
@@ -150,8 +151,6 @@ class Tower:
     row: int
     x: float
     y: float
-    tier: int = 1
-    mastery: int = 0
     invested_gold: int = 0
     cooldown: float = 0.0
     angle: float = 0.0
@@ -451,7 +450,7 @@ class SoldierTDEngine:
         self.global_events.append(ev)
 
     # =========================================================================
-    # Player Actions (Build, Upgrade, Sell, Focus Fire, Lumber Shop, Bonus)
+    # Player Actions (Build, Sell, Focus Fire, Lumber Shop, Bonus)
     # =========================================================================
     def build_tower(self, player_id: str, tower_bp_id: str, col: int, row: int) -> dict:
         if self.status != "playing":
@@ -464,9 +463,9 @@ class SoldierTDEngine:
         if p.tower_at(col, row) is not None:
             return {"ok": False, "error": "이미 타워가 배치된 자리입니다."}
 
-        bp = p.builder.get_tower(tower_bp_id)
+        bp = get_tower_blueprint(p.builder, tower_bp_id)
         if bp is None:
-            return {"ok": False, "error": "해당 건설자의 타워가 아닙니다."}
+            return {"ok": False, "error": "건설할 수 없는 타워입니다."}
         build_cost = bp.effective_build_cost(p.builder.trait)
         if p.gold < build_cost:
             return {"ok": False, "error": f"골드가 부족합니다 ({build_cost}G 필요)."}
@@ -484,8 +483,6 @@ class SoldierTDEngine:
             row=row,
             x=cx,
             y=cy,
-            tier=1,
-            mastery=0,
             invested_gold=build_cost,
         )
         p.next_tower_id += 1
@@ -495,49 +492,10 @@ class SoldierTDEngine:
         if bp.is_ultimate:
             self._push_global_event(
                 "ultimate_built",
-                f"👑 {p.name} 님이 궁극 타워 [{bp.tier_names[0]}] 건설!",
+                f"👑 {p.name} 님이 궁극 타워 [{bp.name}] 건설!",
                 player_id=p.id,
             )
         return {"ok": True, "tower_id": tower.id}
-
-    def upgrade_tower(self, player_id: str, tower_id: int) -> dict:
-        if self.status != "playing":
-            return {"ok": False, "error": "게임 진행 중이 아닙니다."}
-        p = self.players.get(player_id)
-        if not p or not p.alive:
-            return {"ok": False, "error": "탈락한 플레이어입니다."}
-        tower = p.get_tower(tower_id)
-        if not tower:
-            return {"ok": False, "error": "타워를 찾을 수 없습니다."}
-        bp = p.builder.get_tower(tower.blueprint_id)
-        if not bp:
-            return {"ok": False, "error": "타워 정보를 찾을 수 없습니다."}
-
-        up = bp.upgrade_cost(tower.tier, tower.mastery, p.builder.trait)
-        if up is None:
-            return {"ok": False, "error": "이미 최대 강화 상태입니다."}
-        gold_cost, lumber_cost = up
-        if p.gold < gold_cost:
-            return {"ok": False, "error": f"골드 부족 ({gold_cost}G 필요)."}
-        if p.lumber < lumber_cost:
-            return {"ok": False, "error": f"나무 부족 ({lumber_cost} 나무 필요)."}
-
-        p.gold -= gold_cost
-        p.lumber -= lumber_cost
-        tower.invested_gold += gold_cost
-        if tower.tier < 3:
-            tower.tier += 1
-        else:
-            tower.mastery += 1
-
-        self._recompute_auras(p)
-        p.fx_events.append({
-            "kind": "upgrade",
-            "x": round(tower.x),
-            "y": round(tower.y),
-            "color": bp.color,
-        })
-        return {"ok": True, "tier": tower.tier, "mastery": tower.mastery}
 
     def sell_tower(self, player_id: str, tower_id: int) -> dict:
         if self.status != "playing":
@@ -672,10 +630,14 @@ class SoldierTDEngine:
             t.aura_spd_bonus = 0.0
             t.trait_dmg_bonus = 0.0
 
-        # Unique tower set resonance (e.g., Hidden Avengers +8% per distinct hero!)
+        # Unique tower set resonance (e.g., Hidden Avengers +10% per distinct faction hero!)
         unique_bonus = 0.0
         if tr.unique_tower_dmg_bonus > 0.0:
-            distinct_bps = {t.blueprint_id for t in p.towers}
+            distinct_bps = {
+                t.blueprint_id
+                for t in p.towers
+                if (bp0 := p.builder.get_tower(t.blueprint_id)) is not None and not bp0.is_shared
+            }
             unique_bonus = len(distinct_bps) * tr.unique_tower_dmg_bonus
 
         # Collect aura providers
@@ -684,7 +646,7 @@ class SoldierTDEngine:
             bp = p.builder.get_tower(t.blueprint_id)
             if not bp:
                 continue
-            st = bp.stats_at(t.tier, t.mastery, tr)
+            st = bp.effective_stats(tr)
             ab = st["ability"]
             if ab.aura_range > 0 and (ab.aura_dmg_pct > 0 or ab.aura_spd_pct > 0):
                 providers.append((t, ab.aura_range, ab.aura_dmg_pct, ab.aura_spd_pct))
@@ -832,31 +794,30 @@ class SoldierTDEngine:
             p.spawners.remove(sp)
 
         tr = p.builder.trait
-        # 2. Compute passive armor-shred auras on creeps
+        # 2. Compute passive armor-shred auras on creeps (from shared Common Armor-Shred Aura towers)
         shred_auras: list[tuple[float, float, float, float]] = []
         for t in p.towers:
             bp = p.builder.get_tower(t.blueprint_id)
             if not bp:
                 continue
-            ab = bp.stats_at(t.tier, t.mastery, tr)["ability"]
+            ab = bp.effective_stats(tr)["ability"]
             if ab.aura_armor_shred > 0 and ab.aura_range > 0:
                 shred_auras.append((t.x, t.y, ab.aura_range * ab.aura_range, ab.aura_armor_shred))
 
-        # 3. Update creeps (debuffs, domain curses, burn DoT, regen, movement, leaks)
+        # 3. Update creeps (debuffs, burn DoT, regen, movement, leaks)
         for c in p.creeps:
             if not c.alive:
                 continue
 
-            # Domain slow (e.g., Hidden JJK -18% global slow)
-            c.domain_slow = tr.global_enemy_slow
+            c.domain_slow = 0.0
 
-            # Aura + Global racial armor shred (e.g., Hidden Legion -6 global)
-            aura_shred = tr.global_enemy_armor_shred
+            # Passive Armor Reduction Aura (takes strongest active aura in range)
+            aura_shred = 0.0
             for ax, ay, r2, val in shred_auras:
                 dx = c.x - ax
                 dy = c.y - ay
-                if dx * dx + dy * dy <= r2 and (tr.global_enemy_armor_shred + val) > aura_shred:
-                    aura_shred = tr.global_enemy_armor_shred + val
+                if dx * dx + dy * dy <= r2 and val > aura_shred:
+                    aura_shred = val
             c.aura_armor_shred = aura_shred
 
             # Debuff timers
@@ -924,10 +885,13 @@ class SoldierTDEngine:
             if t.cooldown > 0.0:
                 continue
 
-            st = bp.stats_at(t.tier, t.mastery, tr)
+            st = bp.effective_stats(tr)
             ab = st["ability"]
             eff_range = st["range"] * p.global_range_mult()
-            targets = self._acquire_targets(p, t, eff_range, st["can_hit_air"], st["attack_type"], ab.multishot)
+            prefer_unslowed = bp.is_shared and ab.slow_pct > 0.0
+            targets = self._acquire_targets(
+                p, t, eff_range, st["can_hit_air"], st["attack_type"], ab.multishot, prefer_unslowed=prefer_unslowed
+            )
             if not targets:
                 continue
 
@@ -998,6 +962,7 @@ class SoldierTDEngine:
         can_hit_air: bool,
         attack_type: str,
         count: int,
+        prefer_unslowed: bool = False,
     ) -> list[Creep]:
         r2 = rng * rng
         candidates: list[Creep] = []
@@ -1021,7 +986,10 @@ class SoldierTDEngine:
         if not candidates:
             return []
 
-        if t.target_mode == "strong":
+        if prefer_unslowed:
+            # Spread Slow debuff cleanly across pack rather than hitting one slowed creep repeatedly
+            candidates.sort(key=lambda c: (1 if c.slow_timer <= 0.35 else 0, c.dist), reverse=True)
+        elif t.target_mode == "strong":
             candidates.sort(key=lambda c: (c.hp, c.dist), reverse=True)
         elif t.target_mode == "weak":
             candidates.sort(key=lambda c: (c.hp, -c.dist))
@@ -1080,20 +1048,6 @@ class SoldierTDEngine:
         if ab.chain_count > 0:
             self._apply_chain_bounce(p, t, bp, ab, target, hit_raw, attack_type)
 
-        # Racial Crit Shockwave (Straw Hat Conqueror's Haki: crits blast 75px for 45%!)
-        tr = p.builder.trait
-        if is_crit and tr.crit_shockwave_ratio > 0.0:
-            sw_r2 = 75.0 * 75.0
-            for other in p.creeps:
-                if not other.alive or other.id == target.id:
-                    continue
-                if other.is_air and not bp.can_hit_air:
-                    continue
-                if (other.x - target.x) ** 2 + (other.y - target.y) ** 2 <= sw_r2:
-                    self._apply_single_hit(
-                        p, t, ab, other, hit_raw * tr.crit_shockwave_ratio, attack_type, False, allow_evasion=False, apply_effects=False
-                    )
-
     def _apply_single_hit(
         self,
         p: PlayerState,
@@ -1142,7 +1096,7 @@ class SoldierTDEngine:
         if tr.execute_threshold > 0.0 and (c.hp / max(1.0, c.max_hp)) <= tr.execute_threshold:
             situational += (tr.execute_bonus * 0.47 if c.is_boss else tr.execute_bonus)
         if tr.sniper_dist_bonus > 0.0:
-            st_rng = p.builder.get_tower(t.blueprint_id).stats_at(t.tier, t.mastery, tr)["range"]
+            st_rng = p.builder.get_tower(t.blueprint_id).effective_stats(tr)["range"]
             dist_ratio = min(1.0, math.hypot(c.x - t.x, c.y - t.y) / max(1.0, st_rng))
             situational += tr.sniper_dist_bonus * dist_ratio
 
@@ -1325,28 +1279,6 @@ class SoldierTDEngine:
                 "text": txt,
                 "color": "#fde047",
             })
-
-        # Racial Corpse Explosion (Shadow Monarch / Burning Legion!)
-        if tr.corpse_explode_chance > 0.0 and not c.is_bonus and self.rng.random() < tr.corpse_explode_chance:
-            exp_dmg = c.max_hp * tr.corpse_explode_pct
-            r2 = 82.0 * 82.0
-            for other in list(p.creeps):
-                if not other.alive or other.id == c.id:
-                    continue
-                if (other.x - c.x) ** 2 + (other.y - c.y) ** 2 <= r2:
-                    capped = min(exp_dmg, other.max_hp * 0.05) if other.is_boss else exp_dmg
-                    final_d = compute_wc3_damage(capped, "chaos", other.armor_type, max(0.0, other.effective_armor * 0.5), False)
-                    other.hp -= final_d
-                    p.total_damage += final_d
-                    if other.hp <= 0.0:
-                        self._kill_creep(p, other, killer)
-            if len(p.fx_events) < 52:
-                p.fx_events.append({
-                    "kind": "upgrade",
-                    "x": round(c.x),
-                    "y": round(c.y),
-                    "color": p.builder.color,
-                })
 
         if c.is_bonus:
             self._push_global_event(
@@ -1532,7 +1464,7 @@ class SoldierTDEngine:
 
             # Mini-map tower dots
             mini_towers = [
-                [t.col, t.row, t.tier + t.mastery]
+                [t.col, t.row, (bp.slot if (bp := p.builder.get_tower(t.blueprint_id)) else 1)]
                 for t in p.towers
             ]
 
@@ -1593,25 +1525,13 @@ class SoldierTDEngine:
             bp = p.builder.get_tower(t.blueprint_id)
             if not bp:
                 continue
-            st = bp.stats_at(t.tier, t.mastery, tr)
-            soul_bonus = min(0.45, (t.kills // 10) * tr.soul_stack_per_10kills) if tr.soul_stack_per_10kills > 0 else 0.0
-            total_dmg_bonus = t.aura_dmg_bonus + t.trait_dmg_bonus + soul_bonus
-            next_st = None
-            if include_builder:
-                up = bp.upgrade_cost(t.tier, t.mastery, tr)
-                if up is not None:
-                    nt = t.tier + 1 if t.tier < 3 else 3
-                    nm = 0 if t.tier < 3 else t.mastery + 1
-                    nst = bp.stats_at(nt, nm, tr)
-                    next_st = {
-                        "name": nst["name"],
-                        "damage": round(nst["damage"] * (1.0 + total_dmg_bonus) * g_dmg, 1),
-                        "attack_speed": round(nst["attack_speed"] * (1.0 + t.aura_spd_bonus) * g_spd, 2),
-                        "range": round(nst["range"] * g_rng, 1),
-                        "gold_cost": up[0],
-                        "lumber_cost": up[1],
-                        "ability": nst["ability"].to_dict(),
-                    }
+            st = bp.effective_stats(tr)
+            soul_bonus = (
+                min(0.66, (t.kills // 10) * tr.soul_stack_per_10kills)
+                if tr.soul_stack_per_10kills > 0 and not bp.is_shared
+                else 0.0
+            )
+            total_dmg_bonus = t.aura_dmg_bonus + (0.0 if bp.is_shared else t.trait_dmg_bonus) + soul_bonus
             towers_data.append({
                 "id": t.id,
                 "bp_id": t.blueprint_id,
@@ -1625,9 +1545,8 @@ class SoldierTDEngine:
                 "row": t.row,
                 "x": t.x,
                 "y": t.y,
-                "tier": t.tier,
-                "mastery": t.mastery,
                 "is_ultimate": bp.is_ultimate,
+                "is_shared": bp.is_shared,
                 "attack_type": st["attack_type"],
                 "damage": round(st["damage"] * (1.0 + total_dmg_bonus) * g_dmg, 1),
                 "base_damage": st["damage"],
@@ -1642,7 +1561,6 @@ class SoldierTDEngine:
                 "aura_dmg_bonus": round(total_dmg_bonus, 2),
                 "aura_spd_bonus": round(t.aura_spd_bonus, 2),
                 "ability": st["ability"].to_dict(),
-                "next_upgrade": next_st,
             })
 
         creeps_data = [

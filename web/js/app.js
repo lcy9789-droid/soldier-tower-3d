@@ -363,8 +363,6 @@
           SFX.playBuild();
           // Keep build mode active if holding Shift, otherwise exit cleanly
           if (!app.shiftHeld) app.uiState.buildBlueprint = null;
-        } else if (msg.action === "upgrade_tower") {
-          SFX.playUpgrade();
         } else if (msg.action === "sell_tower") {
           SFX.playSell();
           app.uiState.selectedTowerId = null;
@@ -509,7 +507,6 @@
         }
         refreshCommandDock();
       },
-      onUpgrade: (tid) => send({ type: "upgrade_tower", tower_id: tid }),
       onSell: (tid) => send({ type: "sell_tower", tower_id: tid }),
       onTargetMode: (tid, mode) => send({ type: "set_target_mode", tower_id: tid, mode }),
     });
@@ -1108,11 +1105,14 @@
 
       if (!app.uiState.isOwnLane || !ownLane) return;
 
-      // 1..6 build hotkeys (always bind to YOUR OWN builder!)
-      if (ev.key >= "1" && ev.key <= "6") {
+      // 1..6 faction build hotkeys + 7..8 shared utility unit hotkeys
+      if (ev.key >= "1" && ev.key <= "8") {
         const slot = Number(ev.key);
         const builder = ownLane.builder || app.buildersById[ownLane.builder_id];
-        const bp = builder && builder.towers.find((t) => t.slot === slot);
+        const bp =
+          slot <= 6
+            ? builder && builder.towers.find((t) => t.slot === slot)
+            : (app.catalog?.shared_towers || []).find((t) => t.slot === slot);
         if (bp) {
           app.uiState.buildBlueprint = app.uiState.buildBlueprint?.id === bp.id ? null : bp;
           app.uiState.selectedTowerId = null;
@@ -1123,9 +1123,7 @@
       }
 
       const ownTowerSelected = app.uiState.selectedTowerId && (!app.uiState.selectedTowerPid || app.uiState.selectedTowerPid === app.clientId);
-      if (lower === "u" && ownTowerSelected) {
-        send({ type: "upgrade_tower", tower_id: app.uiState.selectedTowerId });
-      } else if ((lower === "x" || ev.key === "Delete" || ev.key === "Backspace") && ownTowerSelected) {
+      if ((lower === "x" || ev.key === "Delete" || ev.key === "Backspace") && ownTowerSelected) {
         send({ type: "sell_tower", tower_id: app.uiState.selectedTowerId });
       } else if (lower === "b") {
         send({ type: "summon_bonus" });

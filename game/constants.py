@@ -282,7 +282,7 @@ LUMBER_UPGRADES = {
     "heal": {
         "name": "성소 수복",
         "desc": "라이프 +3 회복 (최대 3회)",
-        "cost": 2,
+        "cost": 1,
         "max_level": 3,
         "bonus_per_level": 3,
     },

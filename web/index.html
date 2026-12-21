@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>솔저타워 — Soldier Tower 3D</title>
   <link rel="icon" type="image/jpeg" href="/assets/app_icon.jpg" />
-  <link rel="stylesheet" href="/styles.css?v=19" />
+  <link rel="stylesheet" href="/styles.css?v=20" />
 </head>
 <body>
   <div id="app">
@@ -414,7 +414,7 @@
                 <button class="btn-lumber" data-lumber="range" title="모든 타워 사거리 +5%, 최대 Lv5 (나무 1)">
                   <span>🎯 사거리</span><b id="lvl-range">Lv0/5</b>
                 </button>
-                <button class="btn-lumber" data-lumber="heal" title="라이프 +3 회복 (나무 2)">
+                <button class="btn-lumber" data-lumber="heal" title="라이프 +3 회복 (나무 1)">
                   <span>💖 회복</span><b id="lvl-heal">0/3</b>
                 </button>
               </div>
@@ -424,11 +424,11 @@
               </button>
             </div>
 
-            <!-- Tower Build Bar (1..6) -->
+            <!-- Tower Build Bar (1..6 Faction + 7..8 Shared Utilities) -->
             <div class="dock-section dock-build">
               <div class="dock-header">
                 <span id="hud-builder-label">🏗️ 건설 타워</span>
-                <span class="muted-tag">단축키 [1~6] · 우클릭 취소</span>
+                <span class="muted-tag">단축키 [1~6 종족 · 7~8 공용] · 우클릭 취소</span>
               </div>
               <div id="tower-build-bar" class="tower-build-bar"></div>
             </div>
@@ -437,7 +437,7 @@
             <div class="dock-section dock-inspector">
               <div id="tower-inspector" class="tower-inspector">
                 <div class="inspector-empty">
-                  <p><strong>타워를 클릭</strong>하면 상세 스탯·강화·판매가 표시됩니다.</p>
+                  <p><strong>타워를 클릭</strong>하면 상세 스탯·타겟·판매가 표시됩니다.</p>
                   <p class="muted">적 유닛을 클릭하면 <b>🎯 점사 타깃</b>으로 지정됩니다.</p>
                 </div>
               </div>
@@ -484,10 +484,10 @@
         <div class="modal-body help-body">
           <h4>⌨️ 단축키</h4>
           <ul class="hotkey-list">
-            <li><kbd>1</kbd> ~ <kbd>5</kbd> : 기본 타워 건설 선택</li>
-            <li><kbd>6</kbd> : ★ 궁극 타워 건설 선택 (나무 2 필요)</li>
-            <li><kbd>U</kbd> : 선택된 타워 즉시 강화 (T1 → T2 → T3 → 마스터 +1~+6)</li>
-            <li><kbd>X</kbd> / <kbd>Delete</kbd> : 선택된 타워 판매 (투자 골드 80% 환급)</li>
+            <li><kbd>1</kbd> ~ <kbd>5</kbd> : 종족 기본 타워 건설 선택</li>
+            <li><kbd>6</kbd> : ★ 종족 궁극 타워 건설 선택 (나무 2 필요)</li>
+            <li><kbd>7</kbd>, <kbd>8</kbd> : ❄️ 공용 슬로우 탑(45G) · 🛡️ 공용 방감 오라 토템(75G) 건설 선택</li>
+            <li><kbd>X</kbd> / <kbd>Delete</kbd> : 선택된 타워 판매 (투자 골드 80% 환급 · 상위 타워 교체 시 활용)</li>
             <li><kbd>B</kbd> : 보너스 유닛(황금 고블린) 소환</li>
             <li><kbd>WASD</kbd> / <kbd>방향키</kbd> / 좌클릭·휠 드래그 / 미니맵 클릭 : 통합 맵 자유 이동 &amp; 실시간 관전</li>
             <li><kbd>G</kbd> : 전 유저 전체 전장 조감도 보기 / 내 진영 전환</li>
@@ -498,9 +498,9 @@
             <li><strong>적 크립 클릭</strong> : 해당 적에게 아군 타워 화력 집중(🎯 점사!)</li>
           </ul>
           <h4>🏆 실전 팁</h4>
-          <p>1. <b>황금 테두리 중앙 포켓 섬(5교차로 주변)</b>은 적이 3~4번 지나가는 핵심 명당입니다. 사거리가 짧은 방깎·슬로우·광역·오라 타워를 포켓 안에, 장거리 타워를 외곽 둘레에 배치하세요!</p>
+          <p>1. <b>황금 테두리 중앙 포켓 섬(5교차로 주변)</b>은 적이 3~4번 지나가는 핵심 명당입니다. 공용 슬로우·방감오라와 핵심 딜러를 포켓 안에, 장거리 타워를 외곽에 배치하세요!</p>
           <p>2. 초반 선클리어(+16% 보너스 골드)를 노려 상대방에게 웨이브를 겹쳐 보내면 치명적인 압박이 됩니다.</p>
-          <p>3. 10R/20R 보스와 14R 마법면역, 18R 견고 전차부터는 <b>상성 + 방깎 + 슬로우 + 사거리/공속 업글</b> 관리가 필수입니다.</p>
+          <p>3. 개별 타워 업그레이드 없이 상위 티어 유닛 건설 + 판매(<kbd>X</kbd>) 교체 + <b>공용 슬로우[7] · 방감오라[8]</b> + 목재 강화(공업·속업·사거리·회복 1🪵)로 승부합니다.</p>
         </div>
       </div>
     </div>
@@ -600,10 +600,10 @@
     </div>
   </div>
 
-  <script src="/vendor/three.min.js?v=19"></script>
-  <script src="/js/audio.js?v=19"></script>
-  <script src="/js/renderer3d.js?v=19"></script>
-  <script src="/js/ui.js?v=19"></script>
-  <script src="/js/app.js?v=19"></script>
+  <script src="/vendor/three.min.js?v=20"></script>
+  <script src="/js/audio.js?v=20"></script>
+  <script src="/js/renderer3d.js?v=20"></script>
+  <script src="/js/ui.js?v=20"></script>
+  <script src="/js/app.js?v=20"></script>
 </body>
 </html>

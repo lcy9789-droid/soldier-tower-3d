@@ -26,7 +26,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from game.accounts import RANK_TIERS, AccountStore
-from game.builders import REGULAR_BUILDERS, serialize_all_builders
+from game.builders import REGULAR_BUILDERS, serialize_all_builders, serialize_shared_towers
 from game.constants import (
     ARMOR_LABELS_KO,
     ARMOR_TYPES,
@@ -390,6 +390,7 @@ class SoldierTowerServer:
             "damage_matrix": DAMAGE_MATRIX,
             "lumber_upgrades": LUMBER_UPGRADES,
             "builders": serialize_all_builders(include_hidden=True),
+            "shared_towers": serialize_shared_towers(),
             "waves_preview": [w.to_dict() for w in WAVES],
         }
 
@@ -1217,10 +1218,10 @@ class SoldierTowerServer:
                 int(msg.get("col", -1)),
                 int(msg.get("row", -1)),
             )
-        elif action == "upgrade_tower":
-            res = eng.upgrade_tower(client.id, int(msg.get("tower_id", -1)))
         elif action == "sell_tower":
             res = eng.sell_tower(client.id, int(msg.get("tower_id", -1)))
+        elif action == "upgrade_tower":
+            res = {"ok": False, "error": "유닛 업그레이드가 삭제되었습니다. 상위 타워 건설 또는 목재 강화를 이용하세요."}
         elif action == "set_target_mode":
             res = eng.set_tower_target_mode(client.id, int(msg.get("tower_id", -1)), str(msg.get("mode", "first")))
         elif action == "set_focus":

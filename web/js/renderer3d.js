@@ -115,7 +115,7 @@
       this.terrainGroup = new THREE.Group();
       this.scene.add(this.terrainGroup);
 
-      this.towerMeshes = new Map(); // id -> { group, billboard, spritePivot, spriteMesh, muzzleFlash, masteryGroup, animParts, recoil, sig, baseH, weaponY, spriteSize, animStyle }
+      this.towerMeshes = new Map(); // id -> { group, billboard, spritePivot, spriteMesh, muzzleFlash, animParts, recoil, sig, baseH, weaponY, spriteSize, animStyle }
       this.dyingCreeps = [];        // creeps playing death / leak-out animation before removal
       this.animSet = null;          // names of available HD animation frames (/assets/anim/manifest.json)
       this._loadAnimManifest();
@@ -1308,7 +1308,7 @@
       if (!bpId) return null;
       let tex = this._spriteTexCache.get(bpId);
       if (tex) return tex;
-      tex = this._spriteLoader.load(`/assets/sprites/${bpId}.png?v=19`);
+      tex = this._spriteLoader.load(`/assets/sprites/${bpId}.png?v=20`);
       tex.magFilter = THREE.LinearFilter;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.generateMipmaps = true;
@@ -1319,7 +1319,7 @@
 
     // ---- HD hand-painted animation frames (idle/attack for heroes, 4-frame walk cycles for monsters) ----
     _loadAnimManifest() {
-      fetch("/assets/anim/manifest.json?v=19")
+      fetch("/assets/anim/manifest.json?v=20")
         .then((r) => (r.ok ? r.json() : []))
         .then((list) => {
           this.animSet = new Set(Array.isArray(list) ? list : []);
@@ -1341,7 +1341,7 @@
       const key = "anim:" + name;
       let tex = this._spriteTexCache.get(key);
       if (tex) return tex;
-      tex = this._spriteLoader.load(`/assets/anim/${name}.png?v=19`);
+      tex = this._spriteLoader.load(`/assets/anim/${name}.png?v=20`);
       tex.magFilter = THREE.LinearFilter;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.generateMipmaps = true;
@@ -1571,13 +1571,15 @@
       const atkHex = ATTACK_COLORS[t.attack_type] || 0x94a3b8;
       const accentHex = new THREE.Color(t.color || "#60a5fa").getHex();
       const theme = t.theme || "scifi_bunker";
-      const pedH = t.is_ultimate ? 5.6 : t.tier >= 3 ? 4.8 : 3.8;
+      const slot = t.slot || 1;
+      const pedRank = t.is_shared ? 2 : slot >= 5 ? 3 : slot >= 3 ? 2 : 1;
+      const pedH = t.is_ultimate ? 5.6 : pedRank >= 3 ? 4.8 : 3.8;
       const hdAnim = this._hasAnim(t.bp_id) && this._hasAnim(`${t.bp_id}_atk`);
-      const spriteSize = (t.is_ultimate ? 72 : t.tier === 3 ? 60 : t.tier === 2 ? 54 : 48) * (hdAnim ? 1.34 : 1);
+      const spriteSize = (t.is_ultimate ? 70 : t.is_shared ? 56 : slot >= 5 ? 62 : slot >= 3 ? 54 : 47) * (hdAnim ? 1.34 : 1);
       const animParts = [];
 
       // 1. Compact Low 3D Heroic Faction Rune Pedestal & Signature Orbiting Props
-      this._buildHeroBase3D(root, theme, pedH, t.tier, t.is_ultimate, accentHex, animParts);
+      this._buildHeroBase3D(root, theme, pedH, pedRank, t.is_ultimate, accentHex, animParts);
 
       // Attack-type crisp glowing ring around hero's boots
       const footRing = new THREE.Mesh(
@@ -1729,24 +1731,7 @@
         root.add(chargeOrbs);
       }
 
-      // 3. Orbiting 3D Mastery Crystals (+1..+6) circling hero shoulders
-      const masteryGroup = new THREE.Group();
-      masteryGroup.position.y = pedH + spriteSize * 0.45;
-      if (t.mastery > 0) {
-        const cnt = Math.min(6, t.mastery);
-        const mColor = t.mastery >= 4 ? 0xfacc15 : 0xc084fc;
-        const mMat = new THREE.MeshBasicMaterial({ color: mColor });
-        for (let i = 0; i < cnt; i++) {
-          const a = (i * Math.PI * 2) / cnt;
-          const orb = new THREE.Mesh(this.geo.octa, mMat);
-          orb.scale.setScalar(2.6);
-          orb.position.set(Math.cos(a) * 18.5, Math.sin(i * 1.3) * 2.8, Math.sin(a) * 18.5);
-          masteryGroup.add(orb);
-        }
-      }
-      root.add(masteryGroup);
-
-      // Passive Aura Ground Ring
+      // Passive Aura Ground Ring (Slow/Shred/Damage/Speed auras)
       if (t.ability && t.ability.aura_range) {
         const auraCol = t.ability.aura_armor_shred > 0 ? 0xef4444 : t.ability.aura_dmg_pct > 0 ? 0xfacc15 : 0x38bdf8;
         const aRing = new THREE.Mesh(
@@ -1768,7 +1753,6 @@
         spriteMesh,
         spriteMat,
         muzzleFlash,
-        masteryGroup,
         ultHalo,
         animParts,
         recoil: 0,
@@ -3166,7 +3150,7 @@
         for (const t of lane.towers) {
           const key = `${pid}:${t.id}`;
           seen.add(key);
-          const sig = `${t.bp_id}|${t.tier}|${t.mastery}`;
+          const sig = `${t.bp_id}`;
           let rec = this.towerMeshes.get(key);
           if (!rec || rec.sig !== sig) {
             if (rec) this.scene.remove(rec.group);
@@ -3343,7 +3327,6 @@
             if (ap.kind === "spinY") ap.mesh.rotation.y += dt * ap.speed;
             else if (ap.kind === "bob") ap.mesh.position.y = ap.baseY + Math.sin(now * 0.005 + t.id) * ap.amp;
           }
-          if (t.mastery > 0) rec.masteryGroup.rotation.y = now * 0.0025;
           if (rec.ultHalo) rec.ultHalo.rotation.z = now * 0.002;
         }
       }
@@ -3810,25 +3793,24 @@
         ctx.fillText(bLabel, this.viewW * 0.5, 26);
       }
 
-      // 1. Tower Tier / Mastery tiny crisp badges across ALL visible sectors
+      // 1. Ultimate Hero Badges across visible sectors
       for (const lane of lanes) {
         const sec = this.sectorByPid.get(lane.player_id);
         const ox = sec ? sec.ox : 0;
         const oz = sec ? sec.oz : 0;
         for (const t of lane.towers) {
-          const badge = t.mastery > 0 ? `+${t.mastery}` : t.tier >= 2 ? ["", "II", "III"][t.tier - 1] : "";
-          if (!badge && !t.is_ultimate) continue;
+          if (!t.is_ultimate && !t.is_shared) continue;
           const [sx, sy, ndcZ] = this.projectToScreen(ox + t.x, TERRACE_H + 3, oz + t.y + 14);
           if (ndcZ >= 1 || sx < -24 || sx > this.viewW + 24 || sy < -24 || sy > this.viewH + 24) continue;
-          ctx.fillStyle = t.mastery > 0 ? "#9333ea" : t.is_ultimate ? "#d97706" : t.tier === 3 ? "#ca8a04" : "#1d4ed8";
+          ctx.fillStyle = t.is_ultimate ? "#d97706" : (t.bp_id === "common_shred" ? "#dc2626" : "#0284c7");
           ctx.beginPath();
-          ctx.roundRect(sx - 10, sy - 6, 20, 12, 3);
+          ctx.roundRect(sx - 9, sy - 6, 18, 12, 3);
           ctx.fill();
           ctx.fillStyle = "#fff";
           ctx.font = "bold 8.5px sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillText(t.is_ultimate && !badge ? "★" : badge, sx, sy + 0.5);
+          ctx.fillText(t.is_ultimate ? "★" : (t.bp_id === "common_shred" ? "방감" : "감속"), sx, sy + 0.5);
         }
       }
 

@@ -115,7 +115,8 @@ async def run_tests() -> None:
         code, cat_bytes = await http_get("127.0.0.1", port, "/api/catalog")
         assert code == 200
         cat = json.loads(cat_bytes.decode("utf-8"))
-        assert len(cat["builders"]) == 17 and len(cat["waves_preview"]) == 75
+        assert len(cat["builders"]) == 17 and len(cat["shared_towers"]) == 2 and len(cat["waves_preview"]) == 75
+        assert cat["lumber_upgrades"]["heal"]["cost"] == 1
         print("[PASS] HTTP static files & /api/catalog verified.")
 
         # 2. Connect TWO live WebSocket players
@@ -161,10 +162,15 @@ async def run_tests() -> None:
         assert st1["view_lane"]["player_id"] == c1_id
         assert st2["view_lane"]["player_id"] == c2_id
 
-        # C2 builds a Warden Archer inside Pocket 1 tile (15, 5) on the exact Soldier TD v7.5 map
+        # C2 builds a Warden Archer and a shared Common Slow tower inside Pocket 1
         await c2.send_json({"type": "build_tower", "tower_id": "warden_t1", "col": 15, "row": 5})
         ok_b = await c2.recv_until("action_ok")
         assert ok_b["action"] == "build_tower" and ok_b["tower_id"] == 1
+
+        # Verify unit upgrades are removed (rejected with informative toast)
+        await c2.send_json({"type": "upgrade_tower", "tower_id": 1})
+        up_toast = await c2.recv_until("toast")
+        assert up_toast.get("level") == "error"
 
         # C1 switches spectator view to watch C2's lane!
         await c1.send_json({"type": "set_view_lane", "player_id": c2_id})

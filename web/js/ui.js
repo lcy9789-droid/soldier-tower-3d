@@ -163,7 +163,7 @@
             <div class="mini-lb-row">
               <span class="mini-lb-rank">#${r.rank}</span>
               <span class="mini-lb-name">
-                <img class="pixel-sprite-lb" src="/assets/sprites/${escapeHtml(r.builder_id)}_t6.png?v=19" alt="" />
+                <img class="pixel-sprite-lb" src="/assets/sprites/${escapeHtml(r.builder_id)}_t6.png?v=20" alt="" />
                 <strong>${escapeHtml(r.display_name)}</strong>
                 <span class="muted-tag">${escapeHtml(r.builder_name)}</span>
               </span>
@@ -229,7 +229,7 @@
             <td><b>#${r.rank}</b></td>
             <td style="color:#7dd3fc;font-weight:900;">⏱️ ${escapeHtml(r.clear_time_label)}</td>
             <td>${renderTierPillHtml(r.tier)} <b>${escapeHtml(r.display_name)}</b></td>
-            <td><img class="pixel-sprite-lb" src="/assets/sprites/${escapeHtml(r.builder_id)}_t6.png?v=19" alt="" /> ${escapeHtml(r.builder_name)}</td>
+            <td><img class="pixel-sprite-lb" src="/assets/sprites/${escapeHtml(r.builder_id)}_t6.png?v=20" alt="" /> ${escapeHtml(r.builder_name)}</td>
             <td>${DIFF_KO[r.difficulty] || r.difficulty}</td>
             <td>${r.player_count}인</td>
             <td>❤️ ${r.lives_left}</td>
@@ -478,7 +478,7 @@
             <div class="builder-card ${sel}" data-builder="${b.id}">
               <div class="builder-card-top">
                 <div class="builder-card-title">
-                  <img class="pixel-sprite-card" src="/assets/sprites/${b.id}_t6.png?v=19" alt="" />
+                  <img class="pixel-sprite-card" src="/assets/sprites/${b.id}_t6.png?v=20" alt="" />
                   <span>${escapeHtml(b.name)}</span>
                 </div>
                 ${ipBadge}
@@ -518,7 +518,7 @@
                 (h) => `
               <div class="preview-tower ult">
                 <div style="display:flex;align-items:center;gap:6px;font-weight:800;color:#34d399;">
-                  <img class="pixel-sprite-card" src="/assets/sprites/${h.id}_t6.png?v=19" alt="" />
+                  <img class="pixel-sprite-card" src="/assets/sprites/${h.id}_t6.png?v=20" alt="" />
                   <span>${escapeHtml(h.name)}</span>
                 </div>
                 <div style="color:#fde047;font-size:10.5px;margin-top:2px;">★ ${escapeHtml(h.trait ? h.trait.name : "")}</div>
@@ -536,6 +536,9 @@
         ? `<div class="trait-banner"><strong>★ 종족 고유 특성 [${escapeHtml(b.trait.name)}]</strong> — ${escapeHtml(b.trait.summary)}</div>`
         : "";
       const biomeName = BIOME_KO[b.visual_theme] || "전술 요새";
+      const sharedNote = (catalog.shared_towers || [])
+        .map((st) => `${st.icon} <b>${escapeHtml(st.name)}</b>(${st.cost}G · ${escapeHtml(st.role_tag)})`)
+        .join(" &nbsp;|&nbsp; ");
       box.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
           <div>
@@ -550,7 +553,7 @@
             <div class="preview-tower ${t.is_ultimate ? "ult" : ""}">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
                 <div style="display:flex;align-items:center;gap:5px;min-width:0;">
-                  <img class="pixel-sprite-preview" src="/assets/sprites/${t.id}.png?v=19" alt="" />
+                  <img class="pixel-sprite-preview" src="/assets/sprites/${t.id}.png?v=20" alt="" />
                   <b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(t.name)}</b>
                 </div>
                 <span class="atk-badge atk-${t.attack_type}">${atkKo[t.attack_type]}</span>
@@ -563,7 +566,8 @@
             </div>`
             )
             .join("")}
-        </div>`;
+        </div>
+        ${sharedNote ? `<div class="muted" style="font-size:11px;margin-top:6px;">🛠️ 전 종족 공용 건설 [7·8]: ${sharedNote}</div>` : ""}`;
     },
 
     renderWavePill(el, winfo, prefix, catalog) {
@@ -729,8 +733,9 @@
       bonusBtn.classList.toggle("ready", isOwn && lane.bonus_ready);
       bonusStatus.textContent = lane.bonus_ready ? "소환 가능!" : `W${lane.bonus_next_wave} 가능`;
 
-      // Builder Tower Bar (1..6)
+      // Builder Tower Bar (1..6 Faction + 7..8 Shared Utilities)
       const builder = lane.builder || catalog.builders.find((b) => b.id === lane.builder_id) || catalog.builders[0];
+      const allBuildTowers = [...(builder.towers || []), ...(catalog.shared_towers || [])];
       const traitChip = builder.trait
         ? ` <span class="trait-hud-chip" title="${escapeHtml(builder.trait.summary)}">★ ${escapeHtml(builder.trait.name)}</span>`
         : "";
@@ -749,29 +754,33 @@
           if (bp && bar._onSelect) bar._onSelect(bp);
         });
       }
-      bar._towers = builder.towers;
+      bar._towers = allBuildTowers;
       bar._onSelect = callbacks.onSelectBlueprint;
 
       if (bar.dataset.builderId !== builder.id) {
         bar.dataset.builderId = builder.id;
-        bar.innerHTML = builder.towers
+        bar.innerHTML = allBuildTowers
           .map((bp) => {
             const abStr = formatAbilities(bp.ability);
-            const tip = `${bp.name} (${atkKo[bp.attack_type]})\n공격 ${bp.damage} / 공속 ${bp.attack_speed} / 사거리 ${Math.round(bp.range)}\n${
+            const tip = `${bp.name} (${bp.is_shared ? "공용 유틸" : atkKo[bp.attack_type]})\n공격 ${bp.damage} / 공속 ${bp.attack_speed} / 사거리 ${Math.round(bp.range)}\n${
               bp.can_hit_air ? "지상+공중" : "지상 전용"
             }${abStr ? "\n특수: " + abStr : ""}`;
+            const kindCls = bp.is_shared ? "shared" : bp.is_ultimate ? "ult" : "";
+            const footBadge = bp.is_shared
+              ? `<span class="shared-badge">공용</span>`
+              : `<span class="atk-badge atk-${bp.attack_type}">${atkKo[bp.attack_type]}</span>`;
             return `
-              <button class="build-btn ${bp.is_ultimate ? "ult" : ""}" data-bp="${bp.id}" title="${escapeHtml(tip)}">
+              <button class="build-btn ${kindCls}" data-bp="${bp.id}" title="${escapeHtml(tip)}">
                 <span class="build-hotkey">${bp.slot}</span>
                 <div class="build-sprite-head">
-                  <img class="pixel-sprite-build" src="/assets/sprites/${bp.id}.png?v=19" alt="" />
+                  <img class="pixel-sprite-build" src="/assets/sprites/${bp.id}.png?v=20" alt="" />
                   <div class="build-meta">
                     <div class="build-name">${escapeHtml(bp.name)}</div>
                     <div class="build-role">${escapeHtml(bp.role_tag)}</div>
                   </div>
                 </div>
                 <div class="build-foot">
-                  <span class="atk-badge atk-${bp.attack_type}">${atkKo[bp.attack_type]}</span>
+                  ${footBadge}
                   <span><span class="cost-gold">${bp.cost}G</span>${bp.lumber_cost ? `<span class="cost-lumber">+${bp.lumber_cost}🪵</span>` : ""}</span>
                 </div>
               </button>`;
@@ -780,7 +789,7 @@
       }
 
       bar.querySelectorAll("[data-bp]").forEach((btn) => {
-        const bp = builder.towers.find((x) => x.id === btn.dataset.bp);
+        const bp = allBuildTowers.find((x) => x.id === btn.dataset.bp);
         if (!bp) return;
         const active = isOwn && uiState.buildBlueprint && uiState.buildBlueprint.id === bp.id;
         const canAfford = lane.gold >= bp.cost && lane.lumber >= bp.lumber_cost;
@@ -809,10 +818,6 @@
             cb.onTargetMode(tid, modeBtn.dataset.mode);
             return;
           }
-          if (ev.target.closest("#btn-insp-upgrade") && !ev.target.closest("#btn-insp-upgrade").disabled) {
-            cb.onUpgrade(tid);
-            return;
-          }
           if (ev.target.closest("#btn-insp-sell") && !ev.target.closest("#btn-insp-sell").disabled) {
             cb.onSell(tid);
           }
@@ -829,16 +834,14 @@
           box.dataset.sig = "empty";
           box.innerHTML = `
             <div class="inspector-empty">
-              <p><strong>배치된 타워를 클릭</strong>하면 상세 스탯·강화·판매가 표시됩니다.</p>
+              <p><strong>배치된 타워를 클릭</strong>하면 상세 스탯·타겟·판매가 표시됩니다.</p>
               <p class="muted" style="margin-top:4px;">적 크립 클릭 시 <b>🎯 점사 타깃</b>으로 집중 공격합니다.</p>
             </div>`;
         }
         return;
       }
 
-      const up = t.next_upgrade;
-      const canUp = !!(isOwn && up && lane.gold >= up.gold_cost && lane.lumber >= up.lumber_cost);
-      const sig = `${lane.player_id}|${t.id}|${t.tier}|${t.mastery}|${t.damage}|${t.attack_speed}|${t.kills}|${t.target_mode}|${canUp}|${isOwn}`;
+      const sig = `${lane.player_id}|${t.id}|${t.damage}|${t.attack_speed}|${t.kills}|${t.target_mode}|${isOwn}`;
       if (box.dataset.sig === sig) return;
       box.dataset.sig = sig;
 
@@ -849,12 +852,10 @@
         t.aura_dmg_bonus > 0 || t.aura_spd_bonus > 0
           ? ` <span style="color:#4ade80;">(오라 +${Math.round(t.aura_dmg_bonus * 100)}%공/+${Math.round(t.aura_spd_bonus * 100)}%속)</span>`
           : "";
-
-      const upLabel = !isOwn
-        ? `👁️ ${escapeHtml(lane.name)} 타워 관전 중`
-        : up
-        ? `⬆️ 강화 [U] → ${fmtNum(up.damage)}공 (${fmtNum(up.gold_cost)}G${up.lumber_cost ? ` +${up.lumber_cost}🪵` : ""})`
-        : "★ 최대 강화 완료";
+      const headBadge = t.is_shared
+        ? `<span class="shared-badge">공용</span>`
+        : `<span class="atk-badge atk-${t.attack_type}">${atkKo}</span>`;
+      const ownerNote = !isOwn ? `<span class="muted-tag" style="flex:1;">👁️ ${escapeHtml(lane.name)} 타워 관전</span>` : "";
 
       const modes = [
         ["first", "선두"],
@@ -866,9 +867,9 @@
       box.innerHTML = `
         <div class="insp-head">
           <div class="insp-title" style="display:flex;align-items:center;gap:6px;">
-            <img class="pixel-sprite-insp" src="/assets/sprites/${t.bp_id}.png?v=19" alt="" />
+            <img class="pixel-sprite-insp" src="/assets/sprites/${t.bp_id}.png?v=20" alt="" />
             <span>${escapeHtml(t.name)}</span>
-            <span class="atk-badge atk-${t.attack_type}">${atkKo}</span>
+            ${headBadge}
           </div>
           <span class="muted-tag">${t.can_hit_air ? "대공O" : "지상전용"} · ☠️${t.kills}</span>
         </div>
@@ -888,8 +889,8 @@
             .join("")}
         </div>
         <div class="insp-actions">
-          <button id="btn-insp-upgrade" class="btn btn-xs btn-gold" ${!canUp ? "disabled" : ""}>${upLabel}</button>
-          <button id="btn-insp-sell" class="btn btn-xs btn-danger" ${!isOwn ? "disabled" : ""}>판매 [X] +${fmtNum(t.sell_value)}G</button>
+          ${ownerNote}
+          <button id="btn-insp-sell" class="btn btn-xs btn-danger" style="flex:1;" ${!isOwn ? "disabled" : ""}>판매 [X] +${fmtNum(t.sell_value)}G</button>
         </div>`;
     },
 
