@@ -106,6 +106,24 @@
       this.overviewZoom = 1.15;
       this.minimapRect = null;    // { x, y, w, h } clickable unified arena radar overlay!
 
+      // Graphics quality preset (persisted in localStorage, defaults to low on touch/mobile for high FPS)
+      const savedQ = localStorage.getItem("std_quality");
+      const defaultQ = window.innerWidth <= 900 || (navigator.maxTouchPoints || 0) > 0 ? "low" : "medium";
+      this.qualityPresets = {
+        low: { pixelRatioMax: 1.0, shadows: false, shadowSize: 512, snow: false, fxScale: 0.35, cullRivalFx: true },
+        medium: { pixelRatioMax: 1.35, shadows: true, shadowSize: 1024, snow: true, fxScale: 0.65, cullRivalFx: false },
+        high: { pixelRatioMax: 1.75, shadows: true, shadowSize: 2048, snow: true, fxScale: 1.0, cullRivalFx: false },
+      };
+      this.quality = this.qualityPresets[savedQ] ? savedQ : defaultQ;
+      this._qualityPreset = this.qualityPresets[this.quality];
+
+      // Frustum culling state across multi-sector arena
+      this._frustum = new THREE.Frustum();
+      this._projScreenMat = new THREE.Matrix4();
+      this._secBox = new THREE.Box3();
+      this.visibleSectorIds = new Set();
+      this._visibleSectors = [];
+
       // Three.js scene objects
       this._initThree();
       this._loadTextures();
@@ -132,7 +150,7 @@
       // Build ghost & range rings
       this._buildHelpers();
 
-      // Animated FX pools
+      // Animated FX registries & reusable Object Pools (eliminates per-shot Mesh/Material GC churn)
       this.projectiles = [];
       this.explosions = [];
       this.shockwaves = [];
@@ -140,6 +158,17 @@
       this.chains = [];
       this.particles = [];
       this.floats = [];
+      this._fxPools = {
+        beam: [],
+        ring: [],
+        slash: [],
+        exp: [],
+        projSphere: [],
+        projGlaive: [],
+        partOcta: [],
+        partDust: [],
+        partShell: [],
+      };
       this.leakFlash = 0;
       this.crossroadRings = [];
       this.portalObjects = [];
@@ -183,8 +212,8 @@
         antialias: true,
         powerPreference: "high-performance",
       });
-      this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-      this.renderer.shadowMap.enabled = true;
+      this.renderer.setPixelRatio(Math.min(this._qualityPreset.pixelRatioMax, window.devicePixelRatio || 1));
+      this.renderer.shadowMap.enabled = this._qualityPreset.shadows;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = 1.16;
@@ -197,13 +226,13 @@
       const hemi = new THREE.HemisphereLight(0xfef3c7, 0x1d2b24, 0.84);
       this.scene.add(hemi);
 
-      // Warm Golden Sunlight Key Light with 2048x2048 Soft Shadows
+      // Warm Golden Sunlight Key Light with configurable Shadow Map size
       this.dirLight = new THREE.DirectionalLight(0xfff1d6, 1.12);
       this.dirLight.position.set(160, 620, 110);
       this.dirLight.target.position.set(480, 0, 360);
-      this.dirLight.castShadow = true;
-      this.dirLight.shadow.mapSize.width = 2048;
-      this.dirLight.shadow.mapSize.height = 2048;
+      this.dirLight.castShadow = this._qualityPreset.shadows;
+      this.dirLight.shadow.mapSize.width = this._qualityPreset.shadowSize;
+      this.dirLight.shadow.mapSize.height = this._qualityPreset.shadowSize;
       this.dirLight.shadow.camera.near = 100;
       this.dirLight.shadow.camera.far = 1600;
       const d = 640;
@@ -227,6 +256,37 @@
 
       // Drifting Golden RPG Fireflies / Atmospheric Pixel Motes!
       this._buildSnowField();
+      if (this.snowPoints) this.snowPoints.visible = this._qualityPreset.snow;
+    }
+
+    setQuality(level, skipPersist = false) {
+      if (!this.qualityPresets[level]) level = "medium";
+      this.quality = level;
+      const preset = this.qualityPresets[level];
+      this._qualityPreset = preset;
+      if (!skipPersist) {
+        try {
+          localStorage.setItem("std_quality", level);
+        } catch (_) {}
+      }
+      if (this.renderer) {
+        this.renderer.setPixelRatio(Math.min(preset.pixelRatioMax, window.devicePixelRatio || 1));
+        this.renderer.shadowMap.enabled = preset.shadows;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+      if (this.dirLight) {
+        this.dirLight.castShadow = preset.shadows;
+        if (this.dirLight.shadow.mapSize.width !== preset.shadowSize) {
+          this.dirLight.shadow.mapSize.width = preset.shadowSize;
+          this.dirLight.shadow.mapSize.height = preset.shadowSize;
+          if (this.dirLight.shadow.map) {
+            this.dirLight.shadow.map.dispose();
+            this.dirLight.shadow.map = null;
+          }
+        }
+      }
+      if (this.snowPoints) this.snowPoints.visible = preset.snow;
+      this.resize();
     }
 
     _buildSnowField() {
@@ -380,9 +440,12 @@
 
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
+      if (this._qualityPreset) {
+        this.renderer.setPixelRatio(Math.min(this._qualityPreset.pixelRatioMax, window.devicePixelRatio || 1));
+      }
       this.renderer.setSize(w, h, false);
 
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const dpr = Math.min(1.5, window.devicePixelRatio || 1);
       this.hudDpr = dpr;
       this.hudCanvas.width = Math.round(w * dpr);
       this.hudCanvas.height = Math.round(h * dpr);
@@ -903,7 +966,7 @@
 
       if (baseOuter.length) {
         const instOuter = new THREE.InstancedMesh(tileGeo, outerMat, baseOuter.length * secs.length);
-        instOuter.castShadow = true;
+        instOuter.castShadow = false;
         instOuter.receiveShadow = true;
         let idx = 0;
         for (const s of secs) {
@@ -922,7 +985,7 @@
       }
       if (basePocket.length) {
         const instPocket = new THREE.InstancedMesh(tileGeo, pocketMat, basePocket.length * secs.length);
-        instPocket.castShadow = true;
+        instPocket.castShadow = false;
         instPocket.receiveShadow = true;
         let idx = 0;
         for (const s of secs) {
@@ -984,7 +1047,7 @@
           const bonusLight = new THREE.PointLight(bm.accent, 1.9, 240, 1.5);
           bonusLight.position.set(bonusX, 28, bonusZ);
           this.terrainGroup.add(bonusLight);
-          this.portalObjects.push({ kind: "exit", mesh: bonusProp.mesh, halo: bonusRim, light: bonusLight, baseY: 42 });
+          this.portalObjects.push({ kind: "exit", x: bonusX, z: bonusZ, mesh: bonusProp.mesh, halo: bonusRim, light: bonusLight, baseY: 42 });
         }
 
         // 5 Biome-Tinted Glowing Crossroads Sigils
@@ -1026,7 +1089,7 @@
             const light = new THREE.PointLight(0xff8c2b, 1.5, 240, 1.6);
             light.position.set(bx, 50, bz);
             this.terrainGroup.add(light);
-            this.torchLights.push({ light, flame: br.mesh, phase: bx + bz, isSprite: true });
+            this.torchLights.push({ x: bx, z: bz, light, flame: br.mesh, phase: bx + bz, isSprite: true });
           }
         }
 
@@ -1237,7 +1300,7 @@
       const centerLight = new THREE.PointLight(0xfacc15, 2.2, isRing ? 650 : 380, 1.4);
       centerLight.position.set(cx, 75, cz);
       this.terrainGroup.add(centerLight);
-      this.portalObjects.push({ kind: "exit", mesh: altarProp.mesh, halo: goldRing, light: centerLight, baseY: altarSz * 0.48 });
+      this.portalObjects.push({ kind: "exit", x: cx, z: cz, mesh: altarProp.mesh, halo: goldRing, light: centerLight, baseY: altarSz * 0.48 });
 
       if (isRing) {
         // 4 Royal Braziers & Pines decorating the spacious 8-player Center Island!
@@ -1282,7 +1345,7 @@
         light.position.set(x - 10, 34, z);
         this.terrainGroup.add(light);
       }
-      this.portalObjects.push({ kind: "spawn", mesh: prop.mesh, light });
+      this.portalObjects.push({ kind: "spawn", x: x + 12, z, mesh: prop.mesh, light });
     }
 
     _buildSanctuaryCore(x, z, addLight = true) {
@@ -1300,7 +1363,7 @@
         light.position.set(x, 42, z);
         this.terrainGroup.add(light);
       }
-      this.portalObjects.push({ kind: "exit", mesh: prop.mesh, halo, light, baseY: 37 });
+      this.portalObjects.push({ kind: "exit", x, z: z - 6, mesh: prop.mesh, halo, light, baseY: 37 });
     }
 
     /** Load & cache crisp nearest-neighbor pixel-art hero sprite texture */
@@ -1308,7 +1371,7 @@
       if (!bpId) return null;
       let tex = this._spriteTexCache.get(bpId);
       if (tex) return tex;
-      tex = this._spriteLoader.load(`/assets/sprites/${bpId}.png?v=20`);
+      tex = this._spriteLoader.load(`/assets/sprites/${bpId}.png?v=21`);
       tex.magFilter = THREE.LinearFilter;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.generateMipmaps = true;
@@ -1319,7 +1382,7 @@
 
     // ---- HD hand-painted animation frames (idle/attack for heroes, 4-frame walk cycles for monsters) ----
     _loadAnimManifest() {
-      fetch("/assets/anim/manifest.json?v=20")
+      fetch("/assets/anim/manifest.json?v=21")
         .then((r) => (r.ok ? r.json() : []))
         .then((list) => {
           this.animSet = new Set(Array.isArray(list) ? list : []);
@@ -1341,7 +1404,7 @@
       const key = "anim:" + name;
       let tex = this._spriteTexCache.get(key);
       if (tex) return tex;
-      tex = this._spriteLoader.load(`/assets/anim/${name}.png?v=20`);
+      tex = this._spriteLoader.load(`/assets/anim/${name}.png?v=21`);
       tex.magFilter = THREE.LinearFilter;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.generateMipmaps = true;
@@ -1432,20 +1495,106 @@
       return tex;
     }
 
+    /** Acquire a reusable FX Mesh/Group from the pool (stays permanently attached to fxGroup!). */
+    _acquireFxPool(poolName) {
+      const pool = this._fxPools[poolName];
+      if (pool && pool.length) {
+        const m = pool.pop();
+        m.visible = true;
+        return m;
+      }
+      let m;
+      if (poolName === "beam") {
+        m = new THREE.Group();
+        const outer = new THREE.Mesh(
+          this.geo.cyl8,
+          new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 })
+        );
+        const core = new THREE.Mesh(
+          this.geo.cyl8,
+          new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.96 })
+        );
+        m.add(outer, core);
+        m.userData._outer = outer;
+        m.userData._core = core;
+      } else if (poolName === "ring") {
+        m = new THREE.Mesh(
+          this.geo.torus,
+          new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92 })
+        );
+        m.rotation.x = Math.PI * 0.5;
+      } else if (poolName === "slash") {
+        m = new THREE.Mesh(
+          this.geo.slashArc,
+          new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.96 })
+        );
+      } else if (poolName === "exp") {
+        m = new THREE.Mesh(
+          this.geo.sphere,
+          new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.44 })
+        );
+      } else if (poolName === "projSphere" || poolName === "projGlaive") {
+        m = new THREE.Group();
+        const outer = new THREE.Mesh(
+          poolName === "projGlaive" ? this.geo.torus : this.geo.sphere,
+          new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 })
+        );
+        const core = new THREE.Mesh(
+          this.geo.sphere,
+          new THREE.MeshBasicMaterial({ color: 0xffffff })
+        );
+        m.add(outer, core);
+        m.userData._outer = outer;
+        m.userData._core = core;
+      } else if (poolName === "partDust") {
+        m = new THREE.Mesh(
+          this.geo.sphere,
+          new THREE.MeshBasicMaterial({ color: 0xc9b896, transparent: true, opacity: 0.5, depthWrite: false })
+        );
+      } else if (poolName === "partShell") {
+        m = new THREE.Mesh(
+          this.geo.box1,
+          new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 1 })
+        );
+      } else {
+        m = new THREE.Mesh(
+          this.geo.octa,
+          new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1 })
+        );
+      }
+      this.fxGroup.add(m);
+      return m;
+    }
+
+    _releaseFxPool(obj) {
+      if (!obj || !obj.mesh) return;
+      if (obj.poolName && this._fxPools[obj.poolName]) {
+        const pool = this._fxPools[obj.poolName];
+        obj.mesh.visible = false;
+        if (pool.length < 260) {
+          pool.push(obj.mesh);
+          return;
+        }
+      }
+      this._disposeFxMesh(obj.mesh);
+    }
+
     /** Soft dust / smoke puffs (footsteps, boss stomps, cannon smoke). */
     _spawnDustPuff(x, z, size = 1, colorHex = 0xc9b896, count = 2, y = 2) {
-      if (this.particles.length > 150) return;
-      for (let i = 0; i < count; i++) {
-        const m = new THREE.Mesh(
-          this.geo.sphere,
-          new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.5, depthWrite: false })
-        );
+      const cap = Math.round(140 * (this._qualityPreset ? this._qualityPreset.fxScale : 1));
+      if (this.particles.length >= cap) return;
+      const n = Math.max(1, Math.round(count * (this._qualityPreset ? this._qualityPreset.fxScale : 1)));
+      for (let i = 0; i < n; i++) {
+        const m = this._acquireFxPool("partDust");
+        m.material.color.setHex(colorHex);
+        m.material.opacity = 0.5;
+        m.rotation.set(0, 0, 0);
         m.position.set(x + (Math.random() - 0.5) * 8 * size, y, z + (Math.random() - 0.5) * 8 * size);
-        this.fxGroup.add(m);
         const a = Math.random() * Math.PI * 2;
         const spd = (12 + Math.random() * 14) * size;
         this.particles.push({
           mesh: m,
+          poolName: "partDust",
           vx: Math.cos(a) * spd,
           vy: 8 + Math.random() * 12,
           vz: Math.sin(a) * spd,
@@ -1461,13 +1610,16 @@
 
     /** Brass shell casing ejected backwards from gunner heroes. */
     _spawnShellCasing(x, y, z, aimAngle) {
-      if (this.particles.length > 150) return;
-      const m = new THREE.Mesh(this.geo.box1, new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 1 }));
+      const cap = Math.round(140 * (this._qualityPreset ? this._qualityPreset.fxScale : 1));
+      if (this.particles.length >= cap) return;
+      const m = this._acquireFxPool("partShell");
+      m.material.opacity = 1;
+      m.rotation.set(0, 0, 0);
       m.position.set(x, y, z);
-      this.fxGroup.add(m);
       const back = aimAngle + Math.PI + (Math.random() - 0.5) * 1.3;
       this.particles.push({
         mesh: m,
+        poolName: "partShell",
         vx: Math.cos(back) * 38,
         vy: 70 + Math.random() * 30,
         vz: Math.sin(back) * 38,
@@ -2733,7 +2885,7 @@
       };
     }
 
-    /** Build a thick volumetric 3D beam cylinder between two 3D points (fixes WebGL 1px line limit!) */
+    /** Acquire a reusable volumetric 3D beam cylinder between two 3D points. */
     _createVolumetricSegment(p1, p2, radius, colorHex, opacity = 0.92) {
       this._dirVec.subVectors(p2, p1);
       const len = Math.max(1, this._dirVec.length());
@@ -2741,38 +2893,31 @@
       this._dirVec.normalize();
       this._quat.setFromUnitVectors(this._upVec, this._dirVec);
 
-      const group = new THREE.Group();
+      const group = this._acquireFxPool("beam");
       group.position.copy(this._midVec);
       group.quaternion.copy(this._quat);
+      group.scale.set(1, 1, 1);
 
-      const outer = new THREE.Mesh(
-        this.geo.cyl8,
-        new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: opacity * 0.55 })
-      );
+      const outer = group.userData._outer;
+      outer.material.color.setHex(colorHex);
+      outer.material.opacity = opacity * 0.55;
       outer.scale.set(radius * 2.1, len, radius * 2.1);
 
-      const core = new THREE.Mesh(
-        this.geo.cyl8,
-        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity })
-      );
+      const core = group.userData._core;
+      core.material.opacity = opacity;
       core.scale.set(radius * 0.85, len, radius * 0.85);
-
-      group.add(outer, core);
       return group;
     }
 
     /** Expanding flat 3D ground shockwave torus ring for juicy impacts! */
     _spawnShockwaveRing(x, y, z, maxR, colorHex, dur = 0.34) {
-      if (this.shockwaves.length > 50) return;
-      const ring = new THREE.Mesh(
-        this.geo.torus,
-        new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.92 })
-      );
-      ring.rotation.x = Math.PI * 0.5;
+      if (this.shockwaves.length >= 48) return;
+      const ring = this._acquireFxPool("ring");
+      ring.material.color.setHex(colorHex);
+      ring.material.opacity = 0.92;
       ring.position.set(x, y, z);
       ring.scale.setScalar(4);
-      this.fxGroup.add(ring);
-      this.shockwaves.push({ mesh: ring, maxR, t: 0, dur });
+      this.shockwaves.push({ mesh: ring, poolName: "ring", maxR, t: 0, dur });
     }
 
     _disposeFxMesh(obj) {
@@ -2791,14 +2936,21 @@
       this.simSpeed = speed || 1.0;
       this.paused = !!paused;
       if (!lanes || !lanes.length) return;
+      this._updateVisibleSectors();
       const focusPid = this.getCameraFocusPlayerId();
+      const cullRivals = this._qualityPreset && this._qualityPreset.cullRivalFx && this.sectors.length > 1;
       for (const lane of lanes) {
         if (!lane.fx || !lane.fx.length) continue;
+        const isMine = lane.player_id === myPid;
+        // Skip off-screen sectors (and rival FX on Low quality) except leak flash alerts for own lane
+        const inView = this.visibleSectorIds.size === 0 || this.visibleSectorIds.has(lane.player_id);
+        if (!inView && !isMine) continue;
+        if (cullRivals && !isMine && lane.player_id !== focusPid && this.camZoom < 1.5) continue;
         const sec = this.sectorByPid.get(lane.player_id);
         const ox = sec ? sec.ox : 0;
         const oz = sec ? sec.oz : 0;
-        const playAudio = lane.player_id === myPid || lane.player_id === focusPid;
-        this._ingestLaneFx(lane.player_id, lane.fx, ox, oz, playAudio, lane.player_id === myPid);
+        const playAudio = isMine || lane.player_id === focusPid;
+        this._ingestLaneFx(lane.player_id, lane.fx, ox, oz, playAudio, isMine, inView);
       }
     }
 
@@ -2808,16 +2960,26 @@
       this.paused = !!paused;
       if (!fxList || !fxList.length) return;
       const pid = this.sectors.length ? this.sectors[0].player_id : "_default";
-      this._ingestLaneFx(pid, fxList, 0, 0, true, true);
+      this._ingestLaneFx(pid, fxList, 0, 0, true, true, true);
     }
 
-    _ingestLaneFx(pid, fxList, ox, oz, playAudio, isMine) {
+    _ingestLaneFx(pid, fxList, ox, oz, playAudio, isMine, inView = true) {
       const multi = this.sectors.length > 1;
-      const projCap = multi ? 200 : 110;
-      const slashCap = multi ? 75 : 45;
-      const expCap = multi ? 80 : 50;
+      const qScale = this._qualityPreset ? this._qualityPreset.fxScale : 1.0;
+      const projCap = Math.max(24, Math.round((multi ? 180 : 110) * qScale));
+      const slashCap = Math.max(12, Math.round((multi ? 65 : 40) * qScale));
+      const expCap = Math.max(10, Math.round((multi ? 70 : 45) * qScale));
 
       for (const ev of fxList) {
+        if (!inView) {
+          if (ev.kind === "leak" && isMine) {
+            this.leakFlash = 0.5;
+            this.shakeTime = 0.22;
+            this.shakeAmp = 8.5;
+            if (window.SoundEngine) window.SoundEngine.playLeak();
+          }
+          continue;
+        }
         if (ev.kind === "proj") {
           const col = new THREE.Color(ev.color || "#38bdf8").getHex();
           const tKey = ev.tid ? `${pid}:${ev.tid}` : null;
@@ -2856,46 +3018,40 @@
             if (this.projectiles.length < projCap) {
               const rad = ev.crit ? 3.2 : 1.9;
               const beam = this._createVolumetricSegment(p1, p2, rad, ev.crit ? 0xfacc15 : col, 0.96);
-              this.fxGroup.add(beam);
-              this.projectiles.push({ mesh: beam, isBeam: true, t: 0, dur: 0.19 });
+              this.projectiles.push({ mesh: beam, poolName: "beam", isBeam: true, t: 0, dur: 0.19 });
             }
             this._spawnShockwaveRing(wx2, 8, wz2, ev.crit ? 36 : 22, ev.crit ? 0xfacc15 : col, 0.24);
             this._spawn3DBurst(wx2, 16, wz2, col, multi ? 3 : 5, 80);
           } else if (ev.style === "slash") {
             if (this.slashes.length < slashCap) {
-              const slashMesh = new THREE.Mesh(
-                this.geo.slashArc,
-                new THREE.MeshBasicMaterial({ color: ev.crit ? 0xfef08a : col, transparent: true, opacity: 0.96 })
-              );
+              const slashMesh = this._acquireFxPool("slash");
               const baseR = ev.crit ? 22 : 16;
+              slashMesh.material.color.setHex(ev.crit ? 0xfef08a : col);
+              slashMesh.material.opacity = 0.96;
               slashMesh.position.set(wx2, 16, wz2);
-              slashMesh.rotation.x = Math.PI * 0.35 + (Math.random() - 0.5) * 0.6;
-              slashMesh.rotation.z = Math.atan2(wz2 - wz1, wx2 - wx1) - 1.2;
+              slashMesh.rotation.set(Math.PI * 0.35 + (Math.random() - 0.5) * 0.6, 0, Math.atan2(wz2 - wz1, wx2 - wx1) - 1.2);
               slashMesh.scale.setScalar(baseR);
-              this.fxGroup.add(slashMesh);
-              this.slashes.push({ mesh: slashMesh, baseR, t: 0, dur: 0.22 });
+              this.slashes.push({ mesh: slashMesh, poolName: "slash", baseR, t: 0, dur: 0.22 });
             }
             this._spawn3DBurst(wx2, 16, wz2, ev.crit ? 0xfacc15 : col, multi ? 3 : 6, 95);
           } else if (this.projectiles.length < projCap) {
-            const g = new THREE.Group();
+            const pName = ev.style === "glaive" ? "projGlaive" : "projSphere";
+            const g = this._acquireFxPool(pName);
             const isKi = ev.style === "ki";
             const isCannon = ev.style === "cannon";
             const sz = isKi ? 8.2 : isCannon ? 6.4 : ev.crit ? 5.2 : 4.0;
 
-            const outer = new THREE.Mesh(
-              ev.style === "glaive" ? this.geo.torus : this.geo.sphere,
-              new THREE.MeshBasicMaterial({ color: ev.crit ? 0xfef08a : col, transparent: true, opacity: 0.9 })
-            );
-            outer.scale.set(sz, sz, isCannon || isKi || ev.style === "glaive" ? sz : sz * 2.8);
-            const core = new THREE.Mesh(this.geo.sphere, new THREE.MeshBasicMaterial({ color: 0xffffff }));
-            core.scale.setScalar(sz * 0.56);
-            g.add(outer, core);
+            g.userData._outer.material.color.setHex(ev.crit ? 0xfef08a : col);
+            g.userData._outer.material.opacity = 0.9;
+            g.userData._outer.scale.set(sz, sz, isCannon || isKi || ev.style === "glaive" ? sz : sz * 2.8);
+            g.userData._core.scale.setScalar(sz * 0.56);
             g.position.copy(p1);
+            g.rotation.set(0, 0, 0);
             g.lookAt(p2);
-            this.fxGroup.add(g);
 
             this.projectiles.push({
               mesh: g,
+              poolName: pName,
               p1,
               p2,
               arc: isCannon ? 64 : isKi ? 24 : 10,
@@ -2903,9 +3059,10 @@
               t: 0,
               dur: isCannon ? 0.26 : isKi ? 0.24 : 0.18,
             });
-            const tracer = this._createVolumetricSegment(p1, p2, isKi ? 1.8 : 1.05, ev.crit ? 0xfef08a : col, 0.52);
-            this.fxGroup.add(tracer);
-            this.projectiles.push({ mesh: tracer, isBeam: true, t: 0, dur: 0.13 });
+            if (this.projectiles.length < projCap) {
+              const tracer = this._createVolumetricSegment(p1, p2, isKi ? 1.8 : 1.05, ev.crit ? 0xfef08a : col, 0.52);
+              this.projectiles.push({ mesh: tracer, poolName: "beam", isBeam: true, t: 0, dur: 0.13 });
+            }
             this._spawn3DBurst(wx2, 15, wz2, ev.crit ? 0xfacc15 : col, isKi || isCannon ? 5 : 2, 85);
             if (isKi || isCannon) {
               this._spawnShockwaveRing(wx2, 5, wz2, isKi ? 32 : 24, col, 0.25);
@@ -2914,13 +3071,12 @@
 
           if (ev.splash > 0) {
             if (this.explosions.length < expCap) {
-              const dome = new THREE.Mesh(
-                this.geo.sphere,
-                new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.44 })
-              );
+              const dome = this._acquireFxPool("exp");
+              dome.material.color.setHex(col);
+              dome.material.opacity = 0.44;
               dome.position.set(wx2, 10, wz2);
-              this.fxGroup.add(dome);
-              this.explosions.push({ mesh: dome, maxR: ev.splash * 0.68, t: 0, dur: 0.34 });
+              dome.scale.setScalar(Math.max(1, ev.splash * 0.14));
+              this.explosions.push({ mesh: dome, poolName: "exp", maxR: ev.splash * 0.68, t: 0, dur: 0.34 });
             }
             this._spawnShockwaveRing(wx2, 4, wz2, ev.splash * 0.85, col, 0.36);
             this._spawn3DBurst(wx2, 14, wz2, col, multi ? 5 : 10, 115);
@@ -2942,7 +3098,6 @@
           if (playAudio && window.SoundEngine) window.SoundEngine.playShot(ev.style, ev.crit);
         } else if (ev.kind === "chain" && ev.points && ev.points.length >= 2) {
           const col = new THREE.Color(ev.color || "#38bdf8").getHex();
-          const boltGroup = new THREE.Group();
           for (let j = 0; j < ev.points.length - 1; j++) {
             const a = new THREE.Vector3(ox + ev.points[j][0], 18, oz + ev.points[j][1]);
             const b = new THREE.Vector3(ox + ev.points[j + 1][0], 18, oz + ev.points[j + 1][1]);
@@ -2951,12 +3106,12 @@
               26 + Math.random() * 14,
               (a.z + b.z) * 0.5 + (Math.random() - 0.5) * 20
             );
-            boltGroup.add(this._createVolumetricSegment(a, mid, 1.7, col, 0.96));
-            boltGroup.add(this._createVolumetricSegment(mid, b, 1.7, col, 0.96));
+            const seg1 = this._createVolumetricSegment(a, mid, 1.7, col, 0.96);
+            this.projectiles.push({ mesh: seg1, poolName: "beam", isBeam: true, t: 0, dur: 0.22 });
+            const seg2 = this._createVolumetricSegment(mid, b, 1.7, col, 0.96);
+            this.projectiles.push({ mesh: seg2, poolName: "beam", isBeam: true, t: 0, dur: 0.22 });
             this._spawn3DBurst(b.x, 18, b.z, col, 2, 65);
           }
-          this.fxGroup.add(boltGroup);
-          this.chains.push({ mesh: boltGroup, t: 0, dur: 0.24 });
         } else if (ev.kind === "upgrade") {
           const col = new THREE.Color(ev.color || "#facc15").getHex();
           const wx = ox + ev.x;
@@ -2996,21 +3151,27 @@
     }
 
     _spawn3DBurst(x, y, z, colorHex, count, speed) {
-      if (this.particles.length > 160) return;
-      const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 1 });
-      for (let i = 0; i < count; i++) {
-        const m = new THREE.Mesh(this.geo.octa, mat.clone());
-        m.scale.setScalar(1.8 + Math.random() * 1.8);
+      const cap = Math.round(160 * (this._qualityPreset ? this._qualityPreset.fxScale : 1));
+      if (this.particles.length >= cap) return;
+      const n = Math.max(1, Math.round(count * (this._qualityPreset ? this._qualityPreset.fxScale : 1)));
+      for (let i = 0; i < n; i++) {
+        const m = this._acquireFxPool("partOcta");
+        m.material.color.setHex(colorHex);
+        m.material.opacity = 1;
+        m.rotation.set(0, 0, 0);
+        const bs = 1.8 + Math.random() * 1.8;
+        m.scale.setScalar(bs);
         m.position.set(x, y, z);
-        this.fxGroup.add(m);
         const a = Math.random() * Math.PI * 2;
         const spd = speed * (0.35 + Math.random() * 0.7);
         this.particles.push({
           mesh: m,
+          poolName: "partOcta",
           vx: Math.cos(a) * spd,
           vy: 35 + Math.random() * 65,
           vz: Math.sin(a) * spd,
           t: 0,
+          baseScale: bs,
           dur: 0.32 + Math.random() * 0.24,
         });
       }
@@ -3018,7 +3179,7 @@
 
     clearFx() {
       for (const obj of [...this.projectiles, ...this.explosions, ...this.shockwaves, ...this.slashes, ...this.chains, ...this.particles]) {
-        this._disposeFxMesh(obj.mesh);
+        this._releaseFxPool(obj);
       }
       this.projectiles.length = 0;
       this.explosions.length = 0;
@@ -3037,6 +3198,33 @@
 
     // =========================================================================
     // Main 60 FPS Render Loop (Unified All-Players 3D Scene + Synced 2D HUD!)
+    _updateVisibleSectors() {
+      this.visibleSectorIds.clear();
+      this._visibleSectors.length = 0;
+      if (!this.sectors.length) return;
+      this.camera.updateMatrixWorld();
+      this._projScreenMat.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+      this._frustum.setFromProjectionMatrix(this._projScreenMat);
+      for (const s of this.sectors) {
+        this._secBox.min.set(s.ox - 120, -40, s.oz - 120);
+        this._secBox.max.set(s.ox + this.mapW + 120, 240, s.oz + this.mapH + 120);
+        if (this._frustum.intersectsBox(this._secBox)) {
+          this.visibleSectorIds.add(s.player_id);
+          this._visibleSectors.push(s);
+        }
+      }
+    }
+
+    _isPointVisible(x, z) {
+      for (let i = 0; i < this._visibleSectors.length; i++) {
+        const s = this._visibleSectors[i];
+        if (x >= s.ox - 120 && x <= s.ox + this.mapW + 120 && z >= s.oz - 120 && z <= s.oz + this.mapH + 120) {
+          return true;
+        }
+      }
+      return this._visibleSectors.length === 0;
+    }
+
     // =========================================================================
     render(lanesOrLane, uiState, dtSec, meta = null) {
       const now = performance.now();
@@ -3064,35 +3252,43 @@
         camDirty = true;
       }
       if (camDirty) this._updateCamera();
+      this._updateVisibleSectors();
 
-      // Animate torches, portals, crossroads, snow, and explosion flash decay
+      // Animate torches, portals, crossroads, snow, and explosion flash decay (only inside visible camera frustum!)
       if (this.flashLight.intensity > 0.02) {
         this.flashLight.intensity = Math.max(0, this.flashLight.intensity - dtSec * 12);
       }
       const camPos = this.camera.position;
+      const lowQ = this.quality === "low";
       for (const pb of this.propBillboards) {
+        if (!this._isPointVisible(pb.x, pb.z)) continue;
         pb.holder.rotation.y = Math.atan2(camPos.x - pb.x, camPos.z - pb.z);
         pb.tilt.rotation.x = -this.camPitch * 0.56;
       }
-      for (const t of this.torchLights) {
-        const fl = 1 + 0.14 * Math.sin(now * 0.015 + t.phase);
-        if (t.light) t.light.intensity = 1.45 * fl;
-        if (!t.isSprite) t.flame.scale.set(1, fl, 1);
-      }
-      for (const p of this.portalObjects) {
-        if (p.kind === "spawn") {
-          if (p.light) p.light.intensity = 2.1 + 0.5 * Math.sin(now * 0.008);
-        } else {
-          p.mesh.position.y = (p.baseY || 37) + Math.sin(now * 0.004) * 2.6;
-          if (p.halo) p.halo.rotation.z = -now * 0.0025;
+      if (!lowQ) {
+        for (const t of this.torchLights) {
+          if (t.x !== undefined && !this._isPointVisible(t.x, t.z)) continue;
+          const fl = 1 + 0.14 * Math.sin(now * 0.015 + t.phase);
+          if (t.light) t.light.intensity = 1.45 * fl;
+          if (!t.isSprite) t.flame.scale.set(1, fl, 1);
         }
-      }
-      for (const cr of this.crossroadRings) {
-        cr.material.opacity = 0.45 + 0.25 * Math.sin(now * 0.004);
+        for (const p of this.portalObjects) {
+          if (p.x !== undefined && !this._isPointVisible(p.x, p.z)) continue;
+          if (p.kind === "spawn") {
+            if (p.light) p.light.intensity = 2.1 + 0.5 * Math.sin(now * 0.008);
+          } else {
+            p.mesh.position.y = (p.baseY || 37) + Math.sin(now * 0.004) * 2.6;
+            if (p.halo) p.halo.rotation.z = -now * 0.0025;
+          }
+        }
+        for (const cr of this.crossroadRings) {
+          if (!this._isPointVisible(cr.position.x, cr.position.z)) continue;
+          cr.material.opacity = 0.45 + 0.25 * Math.sin(now * 0.004);
+        }
       }
       this._updateSnow(dtSec);
 
-      // Sync ALL players' 3D Towers, Creeps & Helpers on ONE unified world!
+      // Sync ALL players' 3D Towers, Creeps & Helpers on ONE unified world (off-screen sectors culled!)
       let hoveredCreep = null;
       if (lanes.length) {
         this._syncTowers3D(lanes, myPid, dtSec, now);
@@ -3118,7 +3314,7 @@
     }
 
     _updateSnow(dt) {
-      if (!this.snowPoints) return;
+      if (!this.snowPoints || !this.snowPoints.visible) return;
       const pos = this.snowPoints.geometry.attributes.position;
       const cx = this.camTarget.x;
       const cz = this.camTarget.z;
@@ -3144,6 +3340,7 @@
 
       for (const lane of lanes) {
         const pid = lane.player_id;
+        const secVis = this.visibleSectorIds.size === 0 || this.visibleSectorIds.has(pid);
         const sec = this.sectorByPid.get(pid);
         const ox = sec ? sec.ox : 0;
         const oz = sec ? sec.oz : 0;
@@ -3152,6 +3349,10 @@
           seen.add(key);
           const sig = `${t.bp_id}`;
           let rec = this.towerMeshes.get(key);
+          if (!secVis) {
+            if (rec) rec.group.visible = false;
+            continue;
+          }
           if (!rec || rec.sig !== sig) {
             if (rec) this.scene.remove(rec.group);
             rec = this._createTower3D(t, ox, oz, allowUltLight || pid === myPid);
@@ -3159,6 +3360,7 @@
             this.scene.add(rec.group);
             this.towerMeshes.set(key, rec);
           }
+          rec.group.visible = true;
           const wx = ox + t.x;
           const wz = oz + t.y;
           const yaw = Math.atan2(camPos.x - wx, camPos.z - wz);
@@ -3347,6 +3549,16 @@
 
       for (const lane of lanes) {
         const pid = lane.player_id;
+        const secVis = this.visibleSectorIds.size === 0 || this.visibleSectorIds.has(pid);
+        if (!secVis) {
+          for (const c of lane.creeps) {
+            const key = `${pid}:${c.id}`;
+            seen.add(key);
+            const rec = this.creepMeshes.get(key);
+            if (rec) rec.group.visible = false;
+          }
+          continue;
+        }
         const sec = this.sectorByPid.get(pid);
         const ox = sec ? sec.ox : 0;
         const oz = sec ? sec.oz : 0;
@@ -3360,6 +3572,7 @@
             this.scene.add(rec.group);
             this.creepMeshes.set(key, rec);
           }
+          rec.group.visible = true;
           const interpDist = c.stun ? c.dist : c.dist + c.spd * elapsedSinceSnap;
           const [lx, lz, ang] = this.poseAlongPath(interpDist);
           const wx = ox + lx;
@@ -3528,7 +3741,7 @@
       for (const [key, rec] of this.creepMeshes.entries()) {
         if (!seen.has(key)) {
           this.creepMeshes.delete(key);
-          if (rec.lastDist !== undefined && this.dyingCreeps.length < 70) {
+          if (rec.group.visible && rec.lastDist !== undefined && this.dyingCreeps.length < 48) {
             this._beginCreepDeath(rec, rec.lastDist >= this.pathTotalLen - 30);
           } else {
             this.scene.remove(rec.group);
@@ -3622,16 +3835,17 @@
         const pr = this.projectiles[i];
         pr.t += dt;
         if (pr.t >= pr.dur) {
-          this._disposeFxMesh(pr.mesh);
+          this._releaseFxPool(pr);
           this.projectiles.splice(i, 1);
           continue;
         }
         const p = pr.t / pr.dur;
         if (pr.isBeam) {
           const fade = 1 - p;
-          pr.mesh.children.forEach((ch, idx) => {
-            if (ch.material) ch.material.opacity = fade * (idx === 0 ? 0.55 : 0.96);
-          });
+          if (pr.mesh.userData && pr.mesh.userData._outer) {
+            pr.mesh.userData._outer.material.opacity = fade * 0.55;
+            pr.mesh.userData._core.material.opacity = fade * 0.96;
+          }
           pr.mesh.scale.set(1 + p * 0.4, 1, 1 + p * 0.4);
         } else {
           pr.mesh.position.lerpVectors(pr.p1, pr.p2, p);
@@ -3644,7 +3858,7 @@
         const e = this.explosions[i];
         e.t += dt;
         if (e.t >= e.dur) {
-          this._disposeFxMesh(e.mesh);
+          this._releaseFxPool(e);
           this.explosions.splice(i, 1);
           continue;
         }
@@ -3657,7 +3871,7 @@
         const sw = this.shockwaves[i];
         sw.t += dt;
         if (sw.t >= sw.dur) {
-          this._disposeFxMesh(sw.mesh);
+          this._releaseFxPool(sw);
           this.shockwaves.splice(i, 1);
           continue;
         }
@@ -3670,7 +3884,7 @@
         const sl = this.slashes[i];
         sl.t += dt;
         if (sl.t >= sl.dur) {
-          this._disposeFxMesh(sl.mesh);
+          this._releaseFxPool(sl);
           this.slashes.splice(i, 1);
           continue;
         }
@@ -3684,7 +3898,7 @@
         const ch = this.chains[i];
         ch.t += dt;
         if (ch.t >= ch.dur) {
-          this._disposeFxMesh(ch.mesh);
+          this._releaseFxPool(ch);
           this.chains.splice(i, 1);
           continue;
         }
@@ -3698,7 +3912,7 @@
         const pt = this.particles[i];
         pt.t += dt;
         if (pt.t >= pt.dur) {
-          this._disposeFxMesh(pt.mesh);
+          this._releaseFxPool(pt);
           this.particles.splice(i, 1);
           continue;
         }
@@ -3795,6 +4009,7 @@
 
       // 1. Ultimate Hero Badges across visible sectors
       for (const lane of lanes) {
+        if (this.visibleSectorIds.size && !this.visibleSectorIds.has(lane.player_id)) continue;
         const sec = this.sectorByPid.get(lane.player_id);
         const ox = sec ? sec.ox : 0;
         const oz = sec ? sec.oz : 0;
@@ -3817,6 +4032,7 @@
       // 2. Creep Overhead Warcraft III HP Bars + Focus Crosshair across ALL visible sectors
       const compactBars = this.camZoom > 1.75;
       for (const lane of lanes) {
+        if (this.visibleSectorIds.size && !this.visibleSectorIds.has(lane.player_id)) continue;
         for (const c of lane.creeps) {
           if (c._sx === undefined || c._szNdc >= 1) continue;
           if (c._sx < -40 || c._sx > this.viewW + 40 || c._sy < -40 || c._sy > this.viewH + 40) continue;

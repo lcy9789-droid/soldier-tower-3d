@@ -219,6 +219,9 @@ class PlayerState:
 
     # Per-snapshot transient visual FX queue (cleared after broadcast)
     fx_events: list[dict] = field(default_factory=list)
+    towers_rev: int = 1
+    _dirty_tower_ids: set[int] = field(default_factory=set)
+    _last_burst_state: bool = False
     next_tower_id: int = 1
     next_creep_id: int = 1
 
@@ -488,6 +491,7 @@ class SoldierTDEngine:
         p.next_tower_id += 1
         p.towers.append(tower)
         self._recompute_auras(p)
+        p.towers_rev += 1
 
         if bp.is_ultimate:
             self._push_global_event(
@@ -510,6 +514,7 @@ class SoldierTDEngine:
         p.gold += refund
         p.towers.remove(tower)
         self._recompute_auras(p)
+        p.towers_rev += 1
         p.fx_events.append({
             "kind": "text",
             "x": round(tower.x),
@@ -529,6 +534,7 @@ class SoldierTDEngine:
         if not tower:
             return {"ok": False, "error": "타워가 없습니다."}
         tower.target_mode = mode
+        p.towers_rev += 1
         return {"ok": True}
 
     def set_focus_creep(self, player_id: str, creep_id: int | None) -> dict:
@@ -565,6 +571,8 @@ class SoldierTDEngine:
         p.lumber_upgrades[key] = lvl + 1
         if key == "heal":
             p.lives = min(p.max_lives, p.lives + spec["bonus_per_level"])
+        else:
+            p.towers_rev += 1
         return {"ok": True, "level": lvl + 1}
 
     def summon_bonus_unit(self, player_id: str) -> dict:
@@ -745,6 +753,8 @@ class SoldierTDEngine:
             had_active = len(p.active_wave_numbers()) > 0
             if had_active:
                 stacked_players += 1
+            if p.builder.trait.wave_dmg_scaling > 0:
+                p.towers_rev += 1
             p.spawners.append(
                 WaveSpawner(
                     wave_num=self.global_wave,
@@ -794,6 +804,11 @@ class SoldierTDEngine:
             p.spawners.remove(sp)
 
         tr = p.builder.trait
+        burst_now = p.is_full_burst_active(self.game_time)
+        if burst_now != p._last_burst_state:
+            p._last_burst_state = burst_now
+            p.towers_rev += 1
+
         # 2. Compute passive armor-shred auras on creeps (from shared Common Armor-Shred Aura towers)
         shred_auras: list[tuple[float, float, float, float]] = []
         for t in p.towers:
@@ -851,6 +866,7 @@ class SoldierTDEngine:
                     src_t = p.get_tower(c.burn_source_tower_id)
                     if src_t:
                         src_t.total_damage += dot_dmg
+                        p._dirty_tower_ids.add(src_t.id)
                     if c.hp <= 0.0:
                         self._kill_creep(p, c, src_t)
                         continue
@@ -915,6 +931,7 @@ class SoldierTDEngine:
                 ramp_mult = 1.0 + min(tr.ramp_max, t.ramp_stacks * tr.ramp_per_hit)
                 raw_dmg *= ramp_mult
 
+            p._dirty_tower_ids.add(t.id)
             for tgt in targets:
                 self._fire_at_target(p, t, bp, st, ab, tgt, raw_dmg)
 
@@ -1265,6 +1282,9 @@ class SoldierTDEngine:
         p.total_gold_earned += bounty
         if killer:
             killer.kills += 1
+            p._dirty_tower_ids.add(killer.id)
+            if tr.soul_stack_per_10kills > 0 and killer.kills % 10 == 0:
+                p.towers_rev += 1
 
         lumber_gain = c.lumber_bounty + (tr.boss_extra_lumber if c.is_boss else 0)
         if lumber_gain > 0:
@@ -1301,7 +1321,10 @@ class SoldierTDEngine:
             return
 
         p.leaks += c.life_cost
+        was_full_hp = p.lives >= p.max_lives
         p.lives = max(0, p.lives - c.life_cost)
+        if was_full_hp and p.lives < p.max_lives and p.builder.trait.rage_spd_bonus > 0:
+            p.towers_rev += 1
         p.fx_events.append({
             "kind": "leak",
             "x": round(c.x + 25),
@@ -1437,7 +1460,7 @@ class SoldierTDEngine:
     # =========================================================================
     # State Serialization for Network Clients
     # =========================================================================
-    def get_standings(self) -> list[dict]:
+    def get_standings(self, compact: bool = False) -> list[dict]:
         def sort_key(p: PlayerState):
             return (
                 1 if p.finished_game else 0,
@@ -1452,23 +1475,33 @@ class SoldierTDEngine:
         out = []
         for rank, p in enumerate(ordered, start=1):
             active_nums = sorted(p.active_wave_numbers())
-            # Mini-map creep dots (max 30 dots sampled cleanly)
-            mini_creeps = []
-            step_n = max(1, len(p.creeps) // 28) if len(p.creeps) > 28 else 1
-            for c in p.creeps[::step_n]:
-                mini_creeps.append([
-                    round(c.x / float(MAP_WIDTH), 3),
-                    round(c.y / float(MAP_HEIGHT), 3),
-                    1 if c.is_boss else (2 if c.is_bonus else 0),
-                ])
+            if compact:
+                row: dict = {
+                    "rank": rank,
+                    "id": p.id,
+                    "is_ai": p.is_ai,
+                    "creep_count": len(p.creeps),
+                    "spawning_count": sum(s.remaining for s in p.spawners),
+                    "total_kills": p.total_kills,
+                    "total_damage": int(p.total_damage),
+                    "first_clears": p.first_clears,
+                }
+                if p.is_ai:
+                    row["ai_difficulty"] = p.ai_difficulty
+                elif p.tier_id:
+                    row["mmr"] = p.mmr
+                    row["tier_name"] = p.tier_name
+                    row["tier_icon"] = p.tier_icon
+                    row["tier_color"] = p.tier_color
+                if p.eliminated_wave:
+                    row["eliminated_wave"] = p.eliminated_wave
+                if p.finished_game:
+                    row["finished_game"] = True
+                    row["finish_time"] = round(p.finish_time, 2)
+                out.append(row)
+                continue
 
-            # Mini-map tower dots
-            mini_towers = [
-                [t.col, t.row, (bp.slot if (bp := p.builder.get_tower(t.blueprint_id)) else 1)]
-                for t in p.towers
-            ]
-
-            out.append({
+            row = {
                 "rank": rank,
                 "id": p.id,
                 "name": p.name,
@@ -1505,12 +1538,32 @@ class SoldierTDEngine:
                 "tier_name": p.tier_name,
                 "tier_icon": p.tier_icon,
                 "tier_color": p.tier_color,
-                "mini_creeps": mini_creeps,
-                "mini_towers": mini_towers,
-            })
+            }
+            mini_creeps = []
+            step_n = max(1, len(p.creeps) // 28) if len(p.creeps) > 28 else 1
+            for c in p.creeps[::step_n]:
+                mini_creeps.append([
+                    round(c.x / float(MAP_WIDTH), 3),
+                    round(c.y / float(MAP_HEIGHT), 3),
+                    1 if c.is_boss else (2 if c.is_bonus else 0),
+                ])
+            mini_towers = [
+                [t.col, t.row, (bp.slot if (bp := p.builder.get_tower(t.blueprint_id)) else 1)]
+                for t in p.towers
+            ]
+            row["mini_creeps"] = mini_creeps
+            row["mini_towers"] = mini_towers
+            out.append(row)
         return out
 
-    def serialize_player_lane(self, player_id: str, include_builder: bool = True, max_fx: int = 48) -> dict | None:
+    def serialize_player_lane(
+        self,
+        player_id: str,
+        include_builder: bool = True,
+        max_fx: int = 48,
+        compact: bool = False,
+        include_towers: bool = True,
+    ) -> dict | None:
         p = self.players.get(player_id)
         if not p:
             return None
@@ -1520,78 +1573,8 @@ class SoldierTDEngine:
         g_spd = p.global_spd_mult(self.game_time)
         g_rng = p.global_range_mult()
 
-        towers_data = []
-        for t in p.towers:
-            bp = p.builder.get_tower(t.blueprint_id)
-            if not bp:
-                continue
-            st = bp.effective_stats(tr)
-            soul_bonus = (
-                min(0.66, (t.kills // 10) * tr.soul_stack_per_10kills)
-                if tr.soul_stack_per_10kills > 0 and not bp.is_shared
-                else 0.0
-            )
-            total_dmg_bonus = t.aura_dmg_bonus + (0.0 if bp.is_shared else t.trait_dmg_bonus) + soul_bonus
-            towers_data.append({
-                "id": t.id,
-                "bp_id": t.blueprint_id,
-                "name": st["name"],
-                "icon": bp.icon,
-                "style": bp.projectile_style,
-                "theme": p.builder.visual_theme,
-                "slot": bp.slot,
-                "color": bp.color,
-                "col": t.col,
-                "row": t.row,
-                "x": t.x,
-                "y": t.y,
-                "is_ultimate": bp.is_ultimate,
-                "is_shared": bp.is_shared,
-                "attack_type": st["attack_type"],
-                "damage": round(st["damage"] * (1.0 + total_dmg_bonus) * g_dmg, 1),
-                "base_damage": st["damage"],
-                "attack_speed": round(st["attack_speed"] * (1.0 + t.aura_spd_bonus) * g_spd, 2),
-                "range": round(st["range"] * g_rng, 1),
-                "can_hit_air": st["can_hit_air"],
-                "angle": round(t.angle, 2),
-                "target_mode": t.target_mode,
-                "kills": t.kills,
-                "total_damage": int(t.total_damage),
-                "sell_value": int(round(t.invested_gold * p.sell_refund_rate())),
-                "aura_dmg_bonus": round(total_dmg_bonus, 2),
-                "aura_spd_bonus": round(t.aura_spd_bonus, 2),
-                "ability": st["ability"].to_dict(),
-            })
-
-        creeps_data = [
-            {
-                "id": c.id,
-                "w": c.wave_num,
-                "name": c.name,
-                "armor_type": c.armor_type,
-                "base_armor": c.base_armor,
-                "eff_armor": round(c.effective_armor, 1),
-                "hp": int(math.ceil(c.hp)),
-                "max_hp": int(c.max_hp),
-                "dist": round(c.dist, 1),
-                "spd": round(c.effective_speed, 1),
-                "x": round(c.x, 1),
-                "y": round(c.y, 1),
-                "color": c.color,
-                "icon": c.icon,
-                "traits": list(c.traits),
-                "slow": c.slow_timer > 0.0 or c.domain_slow > 0.0,
-                "stun": c.stun_timer > 0.0,
-                "shred": (c.armor_shred + c.aura_armor_shred) > 0.1,
-                "burn": c.burn_timer > 0.0,
-                "bonus": c.is_bonus,
-            }
-            for c in p.creeps
-            if c.alive
-        ]
-
         fx_slice = list(p.fx_events[-max_fx:]) if max_fx > 0 else []
-        out = {
+        out: dict = {
             "player_id": p.id,
             "slot_idx": p.slot_idx,
             "name": p.name,
@@ -1610,18 +1593,174 @@ class SoldierTDEngine:
             "stacked_waves": p.stacked_wave_count(),
             "active_waves": sorted(p.active_wave_numbers()),
             "full_burst": p.is_full_burst_active(self.game_time),
-            "towers": towers_data,
-            "creeps": creeps_data,
-            "fx": fx_slice,
+            "towers_rev": p.towers_rev,
         }
-        if include_builder:
-            out["builder"] = p.builder.to_dict()
+
+        if compact:
+            if include_towers:
+                t_rows = []
+                for t in p.towers:
+                    bp = p.builder.get_tower(t.blueprint_id)
+                    if not bp:
+                        continue
+                    st = bp.effective_stats(tr)
+                    soul_bonus = (
+                        min(0.66, (t.kills // 10) * tr.soul_stack_per_10kills)
+                        if tr.soul_stack_per_10kills > 0 and not bp.is_shared
+                        else 0.0
+                    )
+                    total_dmg_bonus = t.aura_dmg_bonus + (0.0 if bp.is_shared else t.trait_dmg_bonus) + soul_bonus
+                    t_rows.append([
+                        t.id,
+                        t.blueprint_id,
+                        t.col,
+                        t.row,
+                        round(st["damage"] * (1.0 + total_dmg_bonus) * g_dmg, 1),
+                        round(st["attack_speed"] * (1.0 + t.aura_spd_bonus) * g_spd, 2),
+                        round(st["range"] * g_rng, 1),
+                        round(t.angle, 2),
+                        t.target_mode,
+                        t.kills,
+                        int(t.total_damage),
+                        int(round(t.invested_gold * p.sell_refund_rate())),
+                        round(total_dmg_bonus, 2),
+                        round(t.aura_spd_bonus, 2),
+                    ])
+                out["t_rows"] = t_rows
+            elif p._dirty_tower_ids:
+                t_dyn = [
+                    [t.id, round(t.angle, 2), t.kills, int(t.total_damage)]
+                    for t in p.towers
+                    if t.id in p._dirty_tower_ids
+                ]
+                if t_dyn:
+                    out["t_dyn"] = t_dyn
+
+            if p.creeps:
+                out["c_rows"] = [
+                    [
+                        c.id,
+                        c.wave_num,
+                        int(math.ceil(c.hp)),
+                        int(c.max_hp),
+                        round(c.dist, 1),
+                        round(c.effective_speed, 1),
+                        round(c.base_armor, 1),
+                        round(c.effective_armor, 1),
+                        (1 if (c.slow_timer > 0.0 or c.domain_slow > 0.0) else 0)
+                        | (2 if c.stun_timer > 0.0 else 0)
+                        | (4 if (c.armor_shred + c.aura_armor_shred) > 0.1 else 0)
+                        | (8 if c.burn_timer > 0.0 else 0)
+                        | (16 if c.is_bonus else 0),
+                    ]
+                    for c in p.creeps
+                    if c.alive
+                ]
+            if fx_slice:
+                out["fx"] = fx_slice
+        else:
+            towers_data = []
+            for t in p.towers:
+                bp = p.builder.get_tower(t.blueprint_id)
+                if not bp:
+                    continue
+                st = bp.effective_stats(tr)
+                soul_bonus = (
+                    min(0.66, (t.kills // 10) * tr.soul_stack_per_10kills)
+                    if tr.soul_stack_per_10kills > 0 and not bp.is_shared
+                    else 0.0
+                )
+                total_dmg_bonus = t.aura_dmg_bonus + (0.0 if bp.is_shared else t.trait_dmg_bonus) + soul_bonus
+                towers_data.append({
+                    "id": t.id,
+                    "bp_id": t.blueprint_id,
+                    "name": st["name"],
+                    "icon": bp.icon,
+                    "style": bp.projectile_style,
+                    "theme": p.builder.visual_theme,
+                    "slot": bp.slot,
+                    "color": bp.color,
+                    "col": t.col,
+                    "row": t.row,
+                    "x": t.x,
+                    "y": t.y,
+                    "is_ultimate": bp.is_ultimate,
+                    "is_shared": bp.is_shared,
+                    "attack_type": st["attack_type"],
+                    "damage": round(st["damage"] * (1.0 + total_dmg_bonus) * g_dmg, 1),
+                    "base_damage": st["damage"],
+                    "attack_speed": round(st["attack_speed"] * (1.0 + t.aura_spd_bonus) * g_spd, 2),
+                    "range": round(st["range"] * g_rng, 1),
+                    "can_hit_air": st["can_hit_air"],
+                    "angle": round(t.angle, 2),
+                    "target_mode": t.target_mode,
+                    "kills": t.kills,
+                    "total_damage": int(t.total_damage),
+                    "sell_value": int(round(t.invested_gold * p.sell_refund_rate())),
+                    "aura_dmg_bonus": round(total_dmg_bonus, 2),
+                    "aura_spd_bonus": round(t.aura_spd_bonus, 2),
+                    "ability": st["ability"].to_dict(),
+                })
+
+            creeps_data = [
+                {
+                    "id": c.id,
+                    "w": c.wave_num,
+                    "name": c.name,
+                    "armor_type": c.armor_type,
+                    "base_armor": c.base_armor,
+                    "eff_armor": round(c.effective_armor, 1),
+                    "hp": int(math.ceil(c.hp)),
+                    "max_hp": int(c.max_hp),
+                    "dist": round(c.dist, 1),
+                    "spd": round(c.effective_speed, 1),
+                    "x": round(c.x, 1),
+                    "y": round(c.y, 1),
+                    "color": c.color,
+                    "icon": c.icon,
+                    "traits": list(c.traits),
+                    "slow": c.slow_timer > 0.0 or c.domain_slow > 0.0,
+                    "stun": c.stun_timer > 0.0,
+                    "shred": (c.armor_shred + c.aura_armor_shred) > 0.1,
+                    "burn": c.burn_timer > 0.0,
+                    "bonus": c.is_bonus,
+                }
+                for c in p.creeps
+                if c.alive
+            ]
+            out["towers"] = towers_data
+            out["creeps"] = creeps_data
+            out["fx"] = fx_slice
+            if include_builder:
+                out["builder"] = p.builder.to_dict()
         return out
 
-    def serialize_all_lanes_cache(self) -> tuple[dict[str, dict], dict[str, dict]]:
-        """Precompute compact & full lane snapshots once per broadcast tick."""
+    def serialize_all_lanes_cache(self, compact: bool = False) -> dict | tuple[dict[str, dict], dict[str, dict]]:
+        """Precompute lane snapshots & standings once per broadcast tick."""
+        if compact:
+            full_by_pid: dict[str, dict] = {}
+            delta_by_pid: dict[str, dict] = {}
+            fx_cap = 14 if len(self.player_order) >= 5 else 24
+            for pid in self.player_order:
+                lane_f = self.serialize_player_lane(
+                    pid, include_builder=False, max_fx=fx_cap, compact=True, include_towers=True
+                )
+                lane_d = self.serialize_player_lane(
+                    pid, include_builder=False, max_fx=fx_cap, compact=True, include_towers=False
+                )
+                if lane_f is not None:
+                    full_by_pid[pid] = lane_f
+                if lane_d is not None:
+                    delta_by_pid[pid] = lane_d
+            return {
+                "compact": True,
+                "full": full_by_pid,
+                "delta": delta_by_pid,
+                "standings": self.get_standings(compact=True),
+            }
+
         compact_by_pid: dict[str, dict] = {}
-        full_by_pid: dict[str, dict] = {}
+        full_by_pid_std: dict[str, dict] = {}
         fx_cap = 16 if len(self.player_order) >= 5 else 26
         for pid in self.player_order:
             lane_c = self.serialize_player_lane(pid, include_builder=False, max_fx=fx_cap)
@@ -1631,23 +1770,67 @@ class SoldierTDEngine:
             if p and not p.is_ai:
                 lane_f = self.serialize_player_lane(pid, include_builder=True, max_fx=48)
                 if lane_f is not None:
-                    full_by_pid[pid] = lane_f
-        return compact_by_pid, full_by_pid
+                    full_by_pid_std[pid] = lane_f
+        return compact_by_pid, full_by_pid_std
 
     def flush_fx(self) -> list[dict]:
-        """Flush transient global events & per-player FX queues after a broadcast cycle."""
+        """Flush transient global events & per-player FX/dirty queues after a broadcast cycle."""
         evs = list(self.global_events)
         self.global_events.clear()
         for p in self.players.values():
             p.fx_events.clear()
+            p._dirty_tower_ids.clear()
         return evs
 
     def serialize_snapshot(
         self,
         view_player_id: str,
         self_player_id: str | None = None,
-        lanes_cache: tuple[dict[str, dict], dict[str, dict]] | None = None,
+        lanes_cache: dict | tuple[dict[str, dict], dict[str, dict]] | None = None,
+        compact: bool = False,
+        known_tower_revs: dict[str, int] | None = None,
     ) -> dict:
+        if compact:
+            if not isinstance(lanes_cache, dict) or not lanes_cache.get("compact"):
+                lanes_cache = self.serialize_all_lanes_cache(compact=True)
+            full_by_pid = lanes_cache["full"]
+            delta_by_pid = lanes_cache["delta"]
+            all_lanes: list[dict] = []
+            for pid in self.player_order:
+                p = self.players.get(pid)
+                if not p:
+                    continue
+                need_towers = known_tower_revs is None or known_tower_revs.get(pid) != p.towers_rev
+                if need_towers and pid in full_by_pid:
+                    all_lanes.append(full_by_pid[pid])
+                    if known_tower_revs is not None:
+                        known_tower_revs[pid] = p.towers_rev
+                elif pid in delta_by_pid:
+                    all_lanes.append(delta_by_pid[pid])
+
+            snap: dict = {
+                "type": "state",
+                "status": self.status,
+                "game_time": round(self.game_time, 2),
+                "speed": self.speed,
+                "paused": self.paused,
+                "config": self.config.to_dict(),
+                "global_wave": self.global_wave,
+                "max_waves": self.config.max_waves,
+                "prep_timer": round(max(0.0, self.prep_timer), 1),
+                "wave_triggered_next": self.wave_triggered_next,
+                "first_clear_player_id": self.first_clear_player_id,
+                "first_clear_player_name": self.first_clear_player_name,
+                "next_wave_countdown": round(max(0.0, self.next_wave_countdown), 1),
+                "winner_id": self.winner_id,
+                "win_reason": self.win_reason,
+                "standings": lanes_cache["standings"],
+                "lanes": all_lanes,
+            }
+            if self.global_events:
+                snap["events"] = list(self.global_events)
+            return snap
+
         curr_wave_def = get_wave(self.global_wave).to_dict() if self.global_wave > 0 else None
         next_wave_def = (
             get_wave(self.global_wave + 1).to_dict()
@@ -1655,18 +1838,18 @@ class SoldierTDEngine:
             else None
         )
         me = self.players.get(self_player_id) if self_player_id else None
-        if lanes_cache is None:
-            lanes_cache = self.serialize_all_lanes_cache()
-        compact_by_pid, full_by_pid = lanes_cache
+        if not isinstance(lanes_cache, tuple):
+            lanes_cache = self.serialize_all_lanes_cache(compact=False)
+        compact_by_pid, full_by_pid_std = lanes_cache
 
-        all_lanes: list[dict] = []
+        all_lanes_std: list[dict] = []
         for pid in self.player_order:
-            if pid == self_player_id and pid in full_by_pid:
-                all_lanes.append(full_by_pid[pid])
+            if pid == self_player_id and pid in full_by_pid_std:
+                all_lanes_std.append(full_by_pid_std[pid])
             elif pid in compact_by_pid:
-                all_lanes.append(compact_by_pid[pid])
+                all_lanes_std.append(compact_by_pid[pid])
 
-        view_lane = full_by_pid.get(view_player_id)
+        view_lane = full_by_pid_std.get(view_player_id)
         if view_lane is None:
             view_lane = self.serialize_player_lane(view_player_id, include_builder=True)
 
@@ -1688,7 +1871,7 @@ class SoldierTDEngine:
             "next_wave_info": next_wave_def,
             "winner_id": self.winner_id,
             "win_reason": self.win_reason,
-            "standings": self.get_standings(),
+            "standings": self.get_standings(compact=False),
             "events": list(self.global_events),
             "self_meta": {
                 "id": me.id,
@@ -1703,5 +1886,5 @@ class SoldierTDEngine:
                 "lumber_upgrades": dict(me.lumber_upgrades),
             } if me else None,
             "view_lane": view_lane,
-            "lanes": all_lanes,
+            "lanes": all_lanes_std,
         }

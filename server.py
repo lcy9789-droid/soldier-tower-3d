@@ -84,7 +84,11 @@ class WSClient:
         self.in_queue: bool = False
         self.room_id: str | None = None
         self.view_player_id: str | None = None
+        self.sent_tower_revs: dict[str, int] = {}
         self._send_lock = asyncio.Lock()
+
+    def reset_sync(self) -> None:
+        self.sent_tower_revs.clear()
 
     async def send_json(self, payload: dict[str, Any]) -> None:
         if self.closed:
@@ -307,7 +311,12 @@ class GameRoom:
                             break
 
                 broadcast_counter += 1
-                if broadcast_counter >= 2 or self.engine.status != "playing":
+                if self.engine.paused and self.engine.status == "playing":
+                    # Throttle redundant heartbeats while paused (~1Hz instead of 10Hz)
+                    if broadcast_counter >= 20:
+                        broadcast_counter = 0
+                        await self.broadcast_game_state()
+                elif broadcast_counter >= 2 or self.engine.status != "playing":
                     broadcast_counter = 0
                     await self.broadcast_game_state()
 
@@ -328,8 +337,8 @@ class GameRoom:
             self.engine.flush_fx()
             return
 
-        # Precompute unified all-player lanes once per broadcast tick!
-        lanes_cache = self.engine.serialize_all_lanes_cache()
+        # Precompute unified all-player delta/full lane caches once per broadcast tick
+        lanes_cache = self.engine.serialize_all_lanes_cache(compact=True)
 
         # Pick a valid fallback lane if a spectator's watched player left
         fallback_pid = self.engine.player_order[0] if self.engine.player_order else None
@@ -344,7 +353,13 @@ class GameRoom:
             if not view_pid:
                 continue
             self_pid = cid if cid in self.engine.players else None
-            snap = self.engine.serialize_snapshot(view_pid, self_player_id=self_pid, lanes_cache=lanes_cache)
+            snap = self.engine.serialize_snapshot(
+                view_pid,
+                self_player_id=self_pid,
+                lanes_cache=lanes_cache,
+                compact=True,
+                known_tower_revs=client.sent_tower_revs,
+            )
             snap["room_id"] = self.id
             snap["host_id"] = self.host_id
             snap["view_player_id"] = view_pid
@@ -581,6 +596,7 @@ class SoldierTowerServer:
             room.clients[cid] = cl
             cl.room_id = code
             cl.view_player_id = cid
+            cl.reset_sync()
             p = room.engine.add_player(cid, cl.name, is_ai=False, builder_id="soldier")
             self._apply_account_to_player(cl, p)
 
@@ -945,6 +961,7 @@ class SoldierTowerServer:
             room.clients[client.id] = client
             client.room_id = code
             client.view_player_id = client.id
+            client.reset_sync()
             p = room.engine.add_player(client.id, client.name, is_ai=False, builder_id="soldier")
             self._apply_account_to_player(client, p)
             room.add_chat("시스템", f"방 [{code}]이 생성되었습니다. '-r' 입력 시 랜덤(+히든 15%) 건설자 선택!", "#facc15", system=True)
@@ -969,6 +986,7 @@ class SoldierTowerServer:
 
             room.clients[client.id] = client
             client.room_id = code
+            client.reset_sync()
 
             if room.engine.status == "lobby" and len(room.engine.players) < MAX_PLAYERS:
                 p = room.engine.add_player(client.id, client.name, is_ai=False, builder_id="soldier")
@@ -1009,6 +1027,7 @@ class SoldierTowerServer:
             return
         client.room_id = None
         client.view_player_id = None
+        client.reset_sync()
         room = self.rooms.get(code)
         if not room:
             return
@@ -1150,6 +1169,7 @@ class SoldierTowerServer:
                 await client.send_json({"type": "toast", "level": "error", "message": res["error"]})
                 return
             for cid, cl in room.clients.items():
+                cl.reset_sync()
                 cl.view_player_id = cid if cid in eng.players else (eng.player_order[0] if eng.player_order else None)
             await room.broadcast_game_state()
             room.start_loop()
@@ -1162,6 +1182,8 @@ class SoldierTowerServer:
             room.mmr_updates = {}
             eng.status = "lobby"
             eng.global_wave = 0
+            for cl in room.clients.values():
+                cl.reset_sync()
             for p in eng.players.values():
                 p.alive = True
                 p.lives = eng.config.starting_lives
@@ -1169,6 +1191,9 @@ class SoldierTowerServer:
                 p.towers.clear()
                 p.creeps.clear()
                 p.spawners.clear()
+                p.towers_rev += 1
+                p._dirty_tower_ids.clear()
+                p._last_burst_state = False
                 if p.picked_random:
                     p.builder_id = "random"
             room.add_chat("시스템", "🔄 로비로 돌아왔습니다. 건설자를 고르고 다시 시작하세요!", "#38bdf8", system=True)
@@ -1182,7 +1207,12 @@ class SoldierTowerServer:
             if target_pid in eng.players:
                 client.view_player_id = target_pid
                 if eng.status != "lobby":
-                    snap = eng.serialize_snapshot(target_pid, self_player_id=client.id if client.id in eng.players else None)
+                    snap = eng.serialize_snapshot(
+                        target_pid,
+                        self_player_id=client.id if client.id in eng.players else None,
+                        compact=True,
+                        known_tower_revs=client.sent_tower_revs,
+                    )
                     snap["room_id"] = room.id
                     snap["host_id"] = room.host_id
                     snap["view_player_id"] = target_pid

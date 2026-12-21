@@ -10,6 +10,9 @@
     clientId: null,
     catalog: null,
     buildersById: {},
+    sharedById: {},
+    wavesByNum: {},
+    laneCache: new Map(),
     roomId: null,
     role: "player",
     lobbyState: null,
@@ -22,6 +25,8 @@
     user: null,
     authMode: "login",
     homeLbTab: "rank",
+    playModeTab: "ranked",
+    aiHomeSize: "4p",
     modalLbTab: "rank",
     modalLbDiff: "all",
     leaderboardCache: null,
@@ -252,7 +257,16 @@
         app.clientId = msg.client_id;
         app.catalog = msg.catalog;
         app.buildersById = {};
-        for (const b of msg.catalog.builders || []) app.buildersById[b.id] = b;
+        for (const b of msg.catalog.builders || []) {
+          const bpMap = {};
+          for (const t of b.towers || []) bpMap[t.id] = t;
+          b._bpMap = bpMap;
+          app.buildersById[b.id] = b;
+        }
+        app.sharedById = {};
+        for (const st of msg.catalog.shared_towers || []) app.sharedById[st.id] = st;
+        app.wavesByNum = {};
+        for (const w of msg.catalog.waves_preview || []) app.wavesByNum[w.wave] = w;
         app.renderer.initMap(msg.catalog.grid);
         UI.renderMatrixModal(msg.catalog);
         UI.renderRoomList(msg.rooms, joinRoom);
@@ -288,21 +302,34 @@
 
       case "joined_room":
         UI.renderQueueBox({ in_queue: false });
+        app.laneCache.clear();
         app.roomId = msg.room_id;
         app.role = msg.role;
         app.victoryShown = false;
         if (app.pendingQuickMode) {
-          const mode = app.pendingQuickMode;
+          const spec = typeof app.pendingQuickMode === "string"
+            ? { size: app.pendingQuickMode, aiDiff: "mixed" }
+            : app.pendingQuickMode;
           app.pendingQuickMode = null;
-          if (mode === "4p") {
-            send({ type: "add_ai", count: 1, difficulty: "easy", builder_id: "random" });
-            send({ type: "add_ai", count: 1, difficulty: "normal", builder_id: "random" });
-            send({ type: "add_ai", count: 1, difficulty: "hard", builder_id: "random" });
-          } else if (mode === "8p") {
-            send({ type: "add_ai", count: 2, difficulty: "easy", builder_id: "random" });
-            send({ type: "add_ai", count: 2, difficulty: "normal", builder_id: "random" });
-            send({ type: "add_ai", count: 2, difficulty: "hard", builder_id: "random" });
-            send({ type: "add_ai", count: 1, difficulty: "pro", builder_id: "random" });
+          const size = spec.size || "4p";
+          const aiDiff = spec.aiDiff || "mixed";
+          if (size === "4p") {
+            if (aiDiff === "mixed") {
+              send({ type: "add_ai", count: 1, difficulty: "easy", builder_id: "random" });
+              send({ type: "add_ai", count: 1, difficulty: "normal", builder_id: "random" });
+              send({ type: "add_ai", count: 1, difficulty: "hard", builder_id: "random" });
+            } else {
+              send({ type: "add_ai", count: 3, difficulty: aiDiff, builder_id: "random" });
+            }
+          } else if (size === "8p") {
+            if (aiDiff === "mixed") {
+              send({ type: "add_ai", count: 2, difficulty: "easy", builder_id: "random" });
+              send({ type: "add_ai", count: 2, difficulty: "normal", builder_id: "random" });
+              send({ type: "add_ai", count: 2, difficulty: "hard", builder_id: "random" });
+              send({ type: "add_ai", count: 1, difficulty: "pro", builder_id: "random" });
+            } else {
+              send({ type: "add_ai", count: 7, difficulty: aiDiff, builder_id: "random" });
+            }
           }
         }
         break;
@@ -311,6 +338,7 @@
         app.roomId = null;
         app.lobbyState = null;
         app.gameState = null;
+        app.laneCache.clear();
         app.uiState.buildBlueprint = null;
         app.uiState.selectedTowerId = null;
         app.uiState.selectedTowerPid = null;
@@ -325,6 +353,7 @@
       case "lobby_state":
         app.lobbyState = msg;
         app.gameState = null;
+        app.laneCache.clear();
         app.victoryShown = false;
         app.uiState.buildBlueprint = null;
         app.uiState.selectedTowerId = null;
@@ -418,8 +447,190 @@
     specBanner.classList.add("hidden");
   }
 
+  function hydrateGameState(state) {
+    if (!state) return state;
+    state.events = state.events || [];
+    if (!state.current_wave_info && state.global_wave > 0) {
+      state.current_wave_info = app.wavesByNum[state.global_wave] || null;
+    }
+    if (!state.next_wave_info && state.global_wave < state.max_waves) {
+      state.next_wave_info = app.wavesByNum[state.global_wave + 1] || null;
+    }
+
+    const grid = (app.catalog && app.catalog.grid) || {};
+    const tileSize = grid.tile_size || 36;
+    const mapW = (grid.cols || 26) * tileSize;
+    const mapH = (grid.rows || 19) * tileSize;
+    const poseFn = app.renderer && app.renderer.poseAlongPath ? app.renderer : null;
+    const laneByPid = new Map();
+
+    for (const lane of state.lanes || []) {
+      const b = lane.builder || app.buildersById[lane.builder_id];
+      const bpMap = (b && b._bpMap) || {};
+      const theme = (b && b.visual_theme) || "steel";
+
+      if (lane.t_rows) {
+        const towers = [];
+        const byId = new Map();
+        for (const r of lane.t_rows) {
+          const [id, bp_id, col, row, damage, attack_speed, range, angle, target_mode, kills, total_damage, sell_value, aura_dmg_bonus, aura_spd_bonus] = r;
+          const bp = bpMap[bp_id] || app.sharedById[bp_id] || {};
+          const tw = {
+            id,
+            bp_id,
+            name: bp.name || bp_id,
+            icon: bp.icon || "🗼",
+            style: bp.projectile_style || "bolt",
+            theme,
+            slot: bp.slot || 1,
+            color: bp.color || "#60a5fa",
+            col,
+            row,
+            x: (col + 0.5) * tileSize,
+            y: (row + 0.5) * tileSize,
+            is_ultimate: !!bp.is_ultimate,
+            is_shared: !!bp.is_shared,
+            attack_type: bp.attack_type || "normal",
+            damage,
+            base_damage: bp.damage || damage,
+            attack_speed,
+            range,
+            can_hit_air: bp.can_hit_air !== false,
+            angle,
+            target_mode,
+            kills,
+            total_damage,
+            sell_value,
+            aura_dmg_bonus,
+            aura_spd_bonus,
+            ability: bp.ability || {},
+          };
+          towers.push(tw);
+          byId.set(id, tw);
+        }
+        lane.towers = towers;
+        app.laneCache.set(lane.player_id, { rev: lane.towers_rev, towers, byId });
+        delete lane.t_rows;
+      } else if (!lane.towers) {
+        const cached = app.laneCache.get(lane.player_id);
+        lane.towers = cached ? cached.towers : [];
+        if (lane.t_dyn && cached) {
+          for (const [tid, ang, kills, tdmg] of lane.t_dyn) {
+            const tw = cached.byId.get(tid);
+            if (tw) {
+              tw.angle = ang;
+              tw.kills = kills;
+              tw.total_damage = tdmg;
+            }
+          }
+          delete lane.t_dyn;
+        }
+      }
+
+      if (lane.c_rows) {
+        const creeps = [];
+        for (const r of lane.c_rows) {
+          const [id, w, hp, max_hp, dist, spd, base_armor, eff_armor, flags] = r;
+          const wd = w > 0 ? app.wavesByNum[w] : null;
+          const pose = poseFn ? poseFn.poseAlongPath(dist) : null;
+          creeps.push({
+            id,
+            w,
+            hp,
+            max_hp,
+            dist,
+            spd,
+            x: pose ? pose[0] : 0,
+            y: pose ? pose[1] : 0,
+            base_armor,
+            eff_armor,
+            name: wd ? wd.name : "황금 고블린 (Bonus)",
+            armor_type: wd ? wd.armor_type : "light",
+            color: wd ? wd.color : "#facc15",
+            icon: wd ? wd.icon : "💰",
+            traits: wd ? wd.traits : [],
+            slow: (flags & 1) !== 0,
+            stun: (flags & 2) !== 0,
+            shred: (flags & 4) !== 0,
+            burn: (flags & 8) !== 0,
+            bonus: (flags & 16) !== 0,
+          });
+        }
+        lane.creeps = creeps;
+        delete lane.c_rows;
+      } else if (!lane.creeps) {
+        lane.creeps = [];
+      }
+
+      lane.fx = lane.fx || [];
+      laneByPid.set(lane.player_id, lane);
+    }
+
+    if (!state.self_meta && app.clientId) {
+      const own = laneByPid.get(app.clientId);
+      if (own) {
+        state.self_meta = {
+          id: own.player_id,
+          gold: own.gold,
+          lumber: own.lumber,
+          lives: own.lives,
+          alive: own.alive,
+          builder_id: own.builder_id,
+          stacked_waves: own.stacked_waves,
+          bonus_ready: own.bonus_ready,
+          bonus_next_wave: own.bonus_next_wave,
+          lumber_upgrades: own.lumber_upgrades,
+        };
+      }
+    }
+
+    for (const s of state.standings || []) {
+      const lane = laneByPid.get(s.id);
+      if (lane) {
+        s.towers_rev = lane.towers_rev || 0;
+        if (s.name === undefined) s.name = lane.name;
+        if (s.color === undefined) s.color = lane.color;
+        if (s.builder_id === undefined) s.builder_id = lane.builder_id;
+        if (s.alive === undefined) s.alive = lane.alive;
+        if (s.lives === undefined) s.lives = lane.lives;
+        if (s.max_lives === undefined) s.max_lives = lane.max_lives;
+        if (s.gold === undefined) s.gold = lane.gold;
+        if (s.lumber === undefined) s.lumber = lane.lumber;
+        if (s.stacked_waves === undefined) s.stacked_waves = lane.stacked_waves;
+        if (s.active_waves === undefined) s.active_waves = lane.active_waves;
+        const b = app.buildersById[s.builder_id];
+        if (s.builder_name === undefined) s.builder_name = b ? b.name : s.builder_id;
+        if (s.builder_icon === undefined) s.builder_icon = b ? b.icon : "🏰";
+      }
+      if (!s.eliminated_wave) s.eliminated_wave = 0;
+      if (!s.mini_towers) {
+        s.mini_towers = lane ? lane.towers.map((t) => [t.col, t.row, t.slot || 1]) : [];
+      }
+      if (!s.mini_creeps) {
+        if (lane && lane.creeps.length) {
+          const mc = [];
+          const step = lane.creeps.length > 28 ? Math.max(1, Math.floor(lane.creeps.length / 28)) : 1;
+          for (let i = 0; i < lane.creeps.length; i += step) {
+            const c = lane.creeps[i];
+            mc.push([
+              Math.round((c.x / mapW) * 1000) / 1000,
+              Math.round((c.y / mapH) * 1000) / 1000,
+              c.bonus ? 1 : c.traits.includes("boss") || c.traits.includes("final_boss") ? 2 : 0,
+            ]);
+          }
+          s.mini_creeps = mc;
+        } else {
+          s.mini_creeps = [];
+        }
+      }
+    }
+    return state;
+  }
+
   function onGameState(state) {
     const firstEnter = !app.gameState;
+    if (firstEnter) app.laneCache.clear();
+    hydrateGameState(state);
     app.gameState = state;
     const lanes = getAllLanes(state);
     const ownLane = getOwnLane(state);
@@ -661,7 +872,42 @@
       send({ type: "queue_start_now" });
     });
 
-    // Home Screen
+    // Home Screen: LoL Mode Hub Tabs + AI Practice + Normal Room Browser
+    const setPlayModeTab = (mode) => {
+      app.playModeTab = mode;
+      document.querySelectorAll("[data-play-mode]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.playMode === mode);
+      });
+      ["ranked", "normal", "ai"].forEach((m) => {
+        document.getElementById(`play-panel-${m}`)?.classList.toggle("hidden", m !== mode);
+      });
+    };
+    document.querySelectorAll("[data-play-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => setPlayModeTab(btn.dataset.playMode));
+    });
+
+    document.getElementById("btn-toggle-create-room")?.addEventListener("click", () => {
+      document.getElementById("create-room-panel")?.classList.toggle("hidden");
+    });
+
+    document.querySelectorAll("[data-ai-size]").forEach((card) => {
+      card.addEventListener("click", () => {
+        app.aiHomeSize = card.dataset.aiSize;
+        document.querySelectorAll("[data-ai-size]").forEach((c) => {
+          c.classList.toggle("active", c === card);
+        });
+      });
+    });
+
+    document.getElementById("btn-ai-launch")?.addEventListener("click", () => {
+      const size = app.aiHomeSize || "4p";
+      const aiDiff = document.getElementById("select-ai-home-diff")?.value || "mixed";
+      const ruleDiff = document.getElementById("select-ai-home-rule")?.value || "classic";
+      app.pendingQuickMode = size === "solo" ? null : { size, aiDiff };
+      const label = size === "8p" ? "8인 AI전" : size === "solo" ? "솔로 75R 연습" : "4인 AI전";
+      createRoom({ title: `${getNickname()}의 ${label}`, max_waves: 75, difficulty: ruleDiff, starting_lives: 20, trigger_delay: 5, allow_hidden: true });
+    });
+
     document.getElementById("btn-quick-4p").addEventListener("click", () => {
       app.pendingQuickMode = "4p";
       createRoom({ title: `${getNickname()}의 4인 솔저타워`, max_waves: 75, starting_lives: 20, trigger_delay: 5, allow_hidden: true });
@@ -762,6 +1008,16 @@
       if (app.renderer) app.renderer.resetCamera(app.clientId);
     });
     document.getElementById("btn-pause").addEventListener("click", () => send({ type: "toggle_pause" }));
+    const qualSel = document.getElementById("select-quality");
+    if (qualSel && app.renderer) {
+      qualSel.value = app.renderer.quality || "medium";
+      qualSel.addEventListener("change", (e) => {
+        if (app.renderer) {
+          app.renderer.setQuality(e.target.value);
+          UI.toast(`화질 설정: ${e.target.options[e.target.selectedIndex].text}`, "info");
+        }
+      });
+    }
     document.getElementById("btn-mute").addEventListener("click", (e) => {
       const muted = SFX.toggleMute();
       e.target.textContent = muted ? "🔇" : "🔊";

@@ -159,10 +159,12 @@ async def run_tests() -> None:
         st1 = await c1.recv_until("state")
         st2 = await c2.recv_until("state")
         assert st1["status"] == "playing" and st2["status"] == "playing"
-        assert st1["view_lane"]["player_id"] == c1_id
-        assert st2["view_lane"]["player_id"] == c2_id
+        assert "view_lane" not in st1, "Compact wire state should omit duplicate view_lane"
+        assert st1["view_player_id"] == c1_id
+        assert st2["view_player_id"] == c2_id
+        assert any(l["player_id"] == c1_id and "t_rows" in l and "builder" not in l for l in st1["lanes"])
 
-        # C2 builds a Warden Archer and a shared Common Slow tower inside Pocket 1
+        # C2 builds a Warden Archer -> towers_rev increments, c1 receives updated t_rows once then delta
         await c2.send_json({"type": "build_tower", "tower_id": "warden_t1", "col": 15, "row": 5})
         ok_b = await c2.recv_until("action_ok")
         assert ok_b["action"] == "build_tower" and ok_b["tower_id"] == 1
@@ -177,20 +179,25 @@ async def run_tests() -> None:
         spec_st = await c1.recv_until("state")
         while spec_st.get("view_player_id") != c2_id:
             spec_st = await c1.recv_until("state")
-        assert spec_st["view_lane"]["player_id"] == c2_id
-        assert len(spec_st["view_lane"]["towers"]) == 1
+        c2_lane = next(l for l in spec_st["lanes"] if l["player_id"] == c2_id)
+        # Depending on prior broadcast ordering, c1 either got t_rows now or already synced rev >= 2
+        st_next = await c1.recv_until("state")
+        c2_lane_next = next(l for l in st_next["lanes"] if l["player_id"] == c2_id)
+        assert "t_rows" not in c2_lane_next, "Idle delta tick must omit unchanged tower list!"
+        assert c2_lane.get("towers_rev", 0) >= 2
 
-        # C1 sets speed 4x and skips prep -> verify Wave 1 launches!
+        # C1 sets speed 4x and skips prep -> verify Wave 1 launches & compact creeps stream cleanly!
         await c1.send_json({"type": "set_speed", "speed": 4.0})
         await c1.send_json({"type": "skip_prep"})
         got_w1 = False
         for _ in range(25):
             s = await c2.recv_until("state")
-            if s["global_wave"] >= 1 and len(s["view_lane"]["creeps"]) > 0:
+            c2_l = next(l for l in s["lanes"] if l["player_id"] == c2_id)
+            if s["global_wave"] >= 1 and len(c2_l.get("c_rows", [])) > 0:
                 got_w1 = True
                 break
         assert got_w1, "Wave 1 should spawn creeps after skip_prep"
-        print("[PASS] Live multiplayer build, spectate rival lane, speed control & Wave 1 spawn verified!")
+        print("[PASS] Live multiplayer compact delta sync, spectate rival lane, speed control & Wave 1 spawn verified!")
 
         await c1.close()
         await c2.close()
