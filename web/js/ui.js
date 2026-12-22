@@ -163,7 +163,7 @@
             <div class="mini-lb-row">
               <span class="mini-lb-rank">#${r.rank}</span>
               <span class="mini-lb-name">
-                <img class="pixel-sprite-lb" src="/assets/sprites/${escapeHtml(r.builder_id)}_t6.png?v=21" alt="" />
+                <img class="pixel-sprite-lb" loading="lazy" decoding="async" src="/assets/anim/${escapeHtml(r.builder_id)}_t6.webp?v=22" alt="" />
                 <strong>${escapeHtml(r.display_name)}</strong>
                 <span class="muted-tag">${escapeHtml(r.builder_name)}</span>
               </span>
@@ -229,7 +229,7 @@
             <td><b>#${r.rank}</b></td>
             <td style="color:#7dd3fc;font-weight:900;">⏱️ ${escapeHtml(r.clear_time_label)}</td>
             <td>${renderTierPillHtml(r.tier)} <b>${escapeHtml(r.display_name)}</b></td>
-            <td><img class="pixel-sprite-lb" src="/assets/sprites/${escapeHtml(r.builder_id)}_t6.png?v=21" alt="" /> ${escapeHtml(r.builder_name)}</td>
+            <td><img class="pixel-sprite-lb" loading="lazy" decoding="async" src="/assets/anim/${escapeHtml(r.builder_id)}_t6.webp?v=22" alt="" /> ${escapeHtml(r.builder_name)}</td>
             <td>${DIFF_KO[r.difficulty] || r.difficulty}</td>
             <td>${r.player_count}인</td>
             <td>❤️ ${r.lives_left}</td>
@@ -478,7 +478,7 @@
             <div class="builder-card ${sel}" data-builder="${b.id}">
               <div class="builder-card-top">
                 <div class="builder-card-title">
-                  <img class="pixel-sprite-card" src="/assets/sprites/${b.id}_t6.png?v=21" alt="" />
+                  <img class="pixel-sprite-card" loading="lazy" decoding="async" src="/assets/anim/${b.id}_t6.webp?v=22" alt="" />
                   <span>${escapeHtml(b.name)}</span>
                 </div>
                 ${ipBadge}
@@ -518,7 +518,7 @@
                 (h) => `
               <div class="preview-tower ult">
                 <div style="display:flex;align-items:center;gap:6px;font-weight:800;color:#34d399;">
-                  <img class="pixel-sprite-card" src="/assets/sprites/${h.id}_t6.png?v=21" alt="" />
+                  <img class="pixel-sprite-card" loading="lazy" decoding="async" src="/assets/anim/${h.id}_t6.webp?v=22" alt="" />
                   <span>${escapeHtml(h.name)}</span>
                 </div>
                 <div style="color:#fde047;font-size:10.5px;margin-top:2px;">★ ${escapeHtml(h.trait ? h.trait.name : "")}</div>
@@ -553,7 +553,7 @@
             <div class="preview-tower ${t.is_ultimate ? "ult" : ""}">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
                 <div style="display:flex;align-items:center;gap:5px;min-width:0;">
-                  <img class="pixel-sprite-preview" src="/assets/sprites/${t.id}.png?v=21" alt="" />
+                  <img class="pixel-sprite-preview" loading="lazy" decoding="async" src="/assets/anim/${t.id}.webp?v=22" alt="" />
                   <b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(t.name)}</b>
                 </div>
                 <span class="atk-badge atk-${t.attack_type}">${atkKo[t.attack_type]}</span>
@@ -781,7 +781,7 @@
               <button class="build-btn ${kindCls}" data-bp="${bp.id}" title="${escapeHtml(tip)}">
                 <span class="build-hotkey">${bp.slot}</span>
                 <div class="build-sprite-head">
-                  <img class="pixel-sprite-build" src="/assets/sprites/${bp.id}.png?v=21" alt="" />
+                  <img class="pixel-sprite-build" decoding="async" src="/assets/anim/${bp.id}.webp?v=22" alt="" />
                   <div class="build-meta">
                     <div class="build-name">${escapeHtml(bp.name)}</div>
                     <div class="build-role">${escapeHtml(bp.role_tag)}</div>
@@ -875,7 +875,7 @@
       box.innerHTML = `
         <div class="insp-head">
           <div class="insp-title" style="display:flex;align-items:center;gap:6px;">
-            <img class="pixel-sprite-insp" src="/assets/sprites/${t.bp_id}.png?v=21" alt="" />
+            <img class="pixel-sprite-insp" decoding="async" src="/assets/anim/${t.bp_id}.webp?v=22" alt="" />
             <span>${escapeHtml(t.name)}</span>
             ${headBadge}
           </div>

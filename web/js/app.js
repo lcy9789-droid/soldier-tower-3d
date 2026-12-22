@@ -13,6 +13,12 @@
     sharedById: {},
     wavesByNum: {},
     laneCache: new Map(),
+    matchStaticByPid: new Map(),
+    matchConfig: null,
+    lastStandingsRows: null,
+    miniCreepsCache: new Map(),
+    lastSentAoiKey: "",
+    lastAoiSentAt: 0,
     roomId: null,
     role: "player",
     lobbyState: null,
@@ -302,7 +308,7 @@
 
       case "joined_room":
         UI.renderQueueBox({ in_queue: false });
-        app.laneCache.clear();
+        resetMatchSyncCaches();
         app.roomId = msg.room_id;
         app.role = msg.role;
         app.victoryShown = false;
@@ -338,7 +344,7 @@
         app.roomId = null;
         app.lobbyState = null;
         app.gameState = null;
-        app.laneCache.clear();
+        resetMatchSyncCaches();
         app.uiState.buildBlueprint = null;
         app.uiState.selectedTowerId = null;
         app.uiState.selectedTowerPid = null;
@@ -353,7 +359,7 @@
       case "lobby_state":
         app.lobbyState = msg;
         app.gameState = null;
-        app.laneCache.clear();
+        resetMatchSyncCaches();
         app.victoryShown = false;
         app.uiState.buildBlueprint = null;
         app.uiState.selectedTowerId = null;
@@ -447,9 +453,78 @@
     specBanner.classList.add("hidden");
   }
 
+  function resetMatchSyncCaches() {
+    app.laneCache.clear();
+    app.matchStaticByPid.clear();
+    app.matchConfig = null;
+    app.lastStandingsRows = null;
+    app.miniCreepsCache.clear();
+    app.lastSentAoiKey = "";
+    app.lastAoiSentAt = 0;
+  }
+
+  function syncAoiWithServer(now = performance.now(), force = false) {
+    if (!app.gameState || app.gameState.status !== "playing" || !app.renderer) return;
+    const aoiSet = app.renderer.getAoiSectorIds ? app.renderer.getAoiSectorIds() : app.renderer.visibleSectorIds;
+    if (!aoiSet || aoiSet.size === 0) return;
+    const pids = Array.from(aoiSet).sort();
+    const key = pids.join(",");
+    if (key !== app.lastSentAoiKey && (force || now - app.lastAoiSentAt >= 180)) {
+      app.lastSentAoiKey = key;
+      app.lastAoiSentAt = now;
+      send({ type: "set_aoi", pids });
+    }
+  }
+
   function hydrateGameState(state) {
     if (!state) return state;
     state.events = state.events || [];
+    state.first_clear_player_id = state.first_clear_player_id || "";
+    state.first_clear_player_name = state.first_clear_player_name || "";
+    state.winner_id = state.winner_id || null;
+    state.win_reason = state.win_reason || "";
+    if (state.config) {
+      app.matchConfig = state.config;
+    } else {
+      state.config = app.matchConfig || {};
+    }
+    if (state.p_static) {
+      for (const row of state.p_static) {
+        const [
+          id,
+          slot_idx,
+          name,
+          color,
+          builder_id,
+          max_lives,
+          sell_refund_pct,
+          is_ai,
+          ai_difficulty,
+          mmr,
+          tier_name,
+          tier_icon,
+          tier_color,
+          picked_random,
+        ] = row;
+        app.matchStaticByPid.set(id, {
+          id,
+          slot_idx,
+          name,
+          color,
+          builder_id,
+          max_lives,
+          sell_refund_pct,
+          is_ai: !!is_ai,
+          ai_difficulty: ai_difficulty || "",
+          mmr: mmr || 0,
+          tier_name: tier_name || "",
+          tier_icon: tier_icon || "",
+          tier_color: tier_color || "",
+          picked_random: !!picked_random,
+        });
+      }
+      delete state.p_static;
+    }
     if (!state.current_wave_info && state.global_wave > 0) {
       state.current_wave_info = app.wavesByNum[state.global_wave] || null;
     }
@@ -465,6 +540,39 @@
     const laneByPid = new Map();
 
     for (const lane of state.lanes || []) {
+      if (lane.m) {
+        const [pid, alive, lives, gold, lumber, stacked_waves, full_burst, towers_rev] = lane.m;
+        const st = app.matchStaticByPid.get(pid) || {};
+        lane.player_id = pid;
+        lane.slot_idx = st.slot_idx ?? 0;
+        lane.name = st.name || pid;
+        lane.color = st.color || "#38bdf8";
+        lane.builder_id = st.builder_id || "soldier";
+        lane.alive = !!alive;
+        lane.lives = lives;
+        lane.max_lives = st.max_lives || 20;
+        lane.gold = gold;
+        lane.lumber = lumber;
+        lane.sell_refund_pct = st.sell_refund_pct || 80;
+        lane.stacked_waves = stacked_waves;
+        lane.full_burst = !!full_burst;
+        lane.towers_rev = towers_rev;
+        delete lane.m;
+      }
+      if (lane.me_ext) {
+        const [atkLv, spdLv, rngLv, healLv, bReady, bNext, focusId] = lane.me_ext;
+        lane.lumber_upgrades = { attack: atkLv, speed: spdLv, range: rngLv, heal: healLv };
+        lane.bonus_ready = !!bReady;
+        lane.bonus_next_wave = bNext;
+        lane.focus_creep_id = focusId;
+        delete lane.me_ext;
+      } else if (!lane.lumber_upgrades) {
+        lane.lumber_upgrades = { attack: 0, speed: 0, range: 0, heal: 0 };
+      }
+
+      lane._inAoi = !lane.o;
+      if (lane.o) delete lane.o;
+
       const b = lane.builder || app.buildersById[lane.builder_id];
       const bpMap = (b && b._bpMap) || {};
       const theme = (b && b.visual_theme) || "steel";
@@ -562,7 +670,37 @@
         lane.creeps = [];
       }
 
-      lane.fx = lane.fx || [];
+      if (lane.c_mini) {
+        app.miniCreepsCache.set(lane.player_id, lane.c_mini);
+        delete lane.c_mini;
+      }
+      if (!lane.alive || (lane._inAoi && lane.creeps.length === 0)) {
+        app.miniCreepsCache.set(lane.player_id, []);
+      }
+
+      const fxList = lane.fx ? lane.fx.slice() : [];
+      if (lane.p_fx) {
+        const cached = app.laneCache.get(lane.player_id);
+        const byId = cached ? cached.byId : null;
+        for (const [tid, cid, x2, y2, crit] of lane.p_fx) {
+          const tw = byId ? byId.get(tid) : null;
+          fxList.push({
+            kind: "proj",
+            tid,
+            cid,
+            x1: tw ? Math.round(tw.x) : x2,
+            y1: tw ? Math.round(tw.y) : y2,
+            x2,
+            y2,
+            style: tw ? tw.style : "bolt",
+            color: tw ? tw.color : "#60a5fa",
+            splash: tw && tw.ability && tw.ability.splash_radius ? Math.round(tw.ability.splash_radius) : 0,
+            crit: !!crit,
+          });
+        }
+        delete lane.p_fx;
+      }
+      lane.fx = fxList;
       laneByPid.set(lane.player_id, lane);
     }
 
@@ -584,42 +722,102 @@
       }
     }
 
-    for (const s of state.standings || []) {
-      const lane = laneByPid.get(s.id);
-      if (lane) {
-        s.towers_rev = lane.towers_rev || 0;
-        if (s.name === undefined) s.name = lane.name;
-        if (s.color === undefined) s.color = lane.color;
-        if (s.builder_id === undefined) s.builder_id = lane.builder_id;
-        if (s.alive === undefined) s.alive = lane.alive;
-        if (s.lives === undefined) s.lives = lane.lives;
-        if (s.max_lives === undefined) s.max_lives = lane.max_lives;
-        if (s.gold === undefined) s.gold = lane.gold;
-        if (s.lumber === undefined) s.lumber = lane.lumber;
-        if (s.stacked_waves === undefined) s.stacked_waves = lane.stacked_waves;
-        if (s.active_waves === undefined) s.active_waves = lane.active_waves;
-        const b = app.buildersById[s.builder_id];
-        if (s.builder_name === undefined) s.builder_name = b ? b.name : s.builder_id;
-        if (s.builder_icon === undefined) s.builder_icon = b ? b.icon : "🏰";
-      }
-      if (!s.eliminated_wave) s.eliminated_wave = 0;
-      if (!s.mini_towers) {
-        s.mini_towers = lane ? lane.towers.map((t) => [t.col, t.row, t.slot || 1]) : [];
-      }
-      if (!s.mini_creeps) {
-        if (lane && lane.creeps.length) {
+    if (state.s_rows) {
+      app.lastStandingsRows = state.s_rows;
+      delete state.s_rows;
+    }
+
+    if (!state.standings) {
+      const rows = app.lastStandingsRows || [];
+      const built = [];
+      for (const r of rows) {
+        const [rank, id, sCreeps, sSpawning, total_kills, total_damage, first_clears, eliminated_wave, finish_time] = r;
+        const st = app.matchStaticByPid.get(id) || {};
+        const lane = laneByPid.get(id);
+        const bid = lane ? lane.builder_id : st.builder_id || "soldier";
+        const b = app.buildersById[bid];
+        const alive = lane ? lane.alive : true;
+        const creepCount = !alive ? 0 : lane && lane._inAoi ? lane.creeps.length : sCreeps;
+        const spawningCount = !alive ? 0 : sSpawning;
+        let miniCreeps;
+        if (!alive || (creepCount === 0 && spawningCount === 0)) {
+          miniCreeps = [];
+          app.miniCreepsCache.set(id, []);
+        } else if (lane && lane._inAoi) {
           const mc = [];
-          const step = lane.creeps.length > 28 ? Math.max(1, Math.floor(lane.creeps.length / 28)) : 1;
+          const step = lane.creeps.length > 24 ? Math.max(1, Math.floor(lane.creeps.length / 24)) : 1;
           for (let i = 0; i < lane.creeps.length; i += step) {
             const c = lane.creeps[i];
             mc.push([
               Math.round((c.x / mapW) * 1000) / 1000,
               Math.round((c.y / mapH) * 1000) / 1000,
-              c.bonus ? 1 : c.traits.includes("boss") || c.traits.includes("final_boss") ? 2 : 0,
+              c.traits.includes("boss") || c.traits.includes("final_boss") ? 1 : c.bonus ? 2 : 0,
             ]);
           }
-          s.mini_creeps = mc;
+          miniCreeps = mc;
+          app.miniCreepsCache.set(id, mc);
         } else {
+          miniCreeps = app.miniCreepsCache.get(id) || [];
+        }
+        if (lane) lane._miniCreeps = miniCreeps;
+
+        built.push({
+          rank,
+          id,
+          name: lane ? lane.name : st.name || id,
+          color: lane ? lane.color : st.color || "#38bdf8",
+          is_ai: !!st.is_ai,
+          ai_difficulty: st.ai_difficulty || "",
+          builder_id: bid,
+          builder_name: b ? b.name : bid,
+          builder_icon: b ? b.icon : "🏰",
+          alive,
+          lives: lane ? lane.lives : st.max_lives || 20,
+          max_lives: lane ? lane.max_lives : st.max_lives || 20,
+          gold: lane ? lane.gold : 0,
+          lumber: lane ? lane.lumber : 0,
+          stacked_waves: lane ? lane.stacked_waves : 0,
+          towers_rev: lane ? lane.towers_rev || 0 : 0,
+          creep_count: creepCount,
+          spawning_count: spawningCount,
+          total_kills,
+          total_damage,
+          first_clears,
+          eliminated_wave: eliminated_wave || 0,
+          finished_game: finish_time > 0,
+          finish_time: finish_time || 0,
+          mmr: st.mmr || 0,
+          tier_name: st.tier_name || "",
+          tier_icon: st.tier_icon || "",
+          tier_color: st.tier_color || "",
+          mini_towers: lane ? lane.towers.map((t) => [t.col, t.row, t.slot || 1]) : [],
+          mini_creeps: miniCreeps,
+        });
+      }
+      state.standings = built;
+    } else {
+      for (const s of state.standings) {
+        const lane = laneByPid.get(s.id);
+        if (lane) {
+          s.towers_rev = lane.towers_rev || 0;
+          if (s.name === undefined) s.name = lane.name;
+          if (s.color === undefined) s.color = lane.color;
+          if (s.builder_id === undefined) s.builder_id = lane.builder_id;
+          if (s.alive === undefined) s.alive = lane.alive;
+          if (s.lives === undefined) s.lives = lane.lives;
+          if (s.max_lives === undefined) s.max_lives = lane.max_lives;
+          if (s.gold === undefined) s.gold = lane.gold;
+          if (s.lumber === undefined) s.lumber = lane.lumber;
+          if (s.stacked_waves === undefined) s.stacked_waves = lane.stacked_waves;
+          const b = app.buildersById[s.builder_id];
+          if (s.builder_name === undefined) s.builder_name = b ? b.name : s.builder_id;
+          if (s.builder_icon === undefined) s.builder_icon = b ? b.icon : "🏰";
+        }
+        if (!s.eliminated_wave) s.eliminated_wave = 0;
+        if (!s.mini_towers) {
+          s.mini_towers = lane ? lane.towers.map((t) => [t.col, t.row, t.slot || 1]) : [];
+        }
+        if (!s.mini_creeps) {
           s.mini_creeps = [];
         }
       }
@@ -629,7 +827,7 @@
 
   function onGameState(state) {
     const firstEnter = !app.gameState;
-    if (firstEnter) app.laneCache.clear();
+    if (firstEnter) resetMatchSyncCaches();
     hydrateGameState(state);
     app.gameState = state;
     const lanes = getAllLanes(state);
@@ -645,6 +843,7 @@
         if (app.renderer) {
           app.renderer.resize();
           app.renderer.focusPlayer(app.clientId, true, 1.0);
+          syncAoiWithServer(performance.now(), true);
         }
       }, 20);
     }
@@ -693,6 +892,7 @@
       // Smoothly glide camera on the unified map right over the clicked player's fortress!
       app.overviewActive = false;
       if (app.renderer) app.renderer.focusPlayer(targetPid, false, 1.0);
+      syncAoiWithServer(performance.now(), true);
       document.querySelector(".battle-main")?.classList.remove("sidebar-open");
       updateCameraLocationBanner();
     });
@@ -1000,12 +1200,14 @@
         app.overviewActive = !app.overviewActive;
         if (app.overviewActive) app.renderer.focusOverview(false);
         else app.renderer.focusPlayer(app.clientId, false, 1.0);
+        syncAoiWithServer(performance.now(), true);
         updateCameraLocationBanner();
       });
     }
     document.getElementById("btn-reset-cam").addEventListener("click", () => {
       app.overviewActive = false;
       if (app.renderer) app.renderer.resetCamera(app.clientId);
+      syncAoiWithServer(performance.now(), true);
     });
     document.getElementById("btn-pause").addEventListener("click", () => send({ type: "toggle_pause" }));
     const qualSel = document.getElementById("select-quality");
@@ -1028,6 +1230,7 @@
     document.getElementById("btn-return-own").addEventListener("click", () => {
       app.overviewActive = false;
       if (app.renderer && app.clientId) app.renderer.focusPlayer(app.clientId, false, 1.0);
+      syncAoiWithServer(performance.now(), true);
       updateCameraLocationBanner();
     });
 
@@ -1422,6 +1625,7 @@
         myPid: app.clientId,
         buildersById: app.buildersById,
       });
+      syncAoiWithServer(now, false);
     }
     requestAnimationFrame(renderLoop);
   }

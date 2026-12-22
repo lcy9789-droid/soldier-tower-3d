@@ -196,7 +196,7 @@ label {
   inset: 0;
   background:
     linear-gradient(180deg, rgba(6, 11, 20, 0.56) 0%, rgba(7, 12, 22, 0.84) 55%, rgba(5, 9, 18, 0.96) 100%),
-    url("/assets/hero_bg.jpg") center / cover no-repeat;
+    url("/assets/hero_bg.webp?v=22") center / cover no-repeat;
   z-index: 0;
 }
 .hero-crest-row {

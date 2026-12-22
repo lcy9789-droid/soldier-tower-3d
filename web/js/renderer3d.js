@@ -323,16 +323,16 @@
         if (THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
         return tex;
       };
-      this.texIceStone = loadPixelTiled("/assets/tex_pixel_ground.jpg?v=13", 0.5, 0.5);
-      this.texGoldPocket = loadPixelTiled("/assets/tex_pixel_pocket.jpg?v=13", 0.25, 0.25);
-      this.texRoadStone = loadPixelTiled("/assets/tex_pixel_road.jpg?v=13", 0.5, 0.5);
+      this.texIceStone = loadPixelTiled("/assets/tex_pixel_ground.webp?v=22", 0.5, 0.5);
+      this.texGoldPocket = loadPixelTiled("/assets/tex_pixel_pocket.webp?v=22", 0.25, 0.25);
+      this.texRoadStone = loadPixelTiled("/assets/tex_pixel_road.webp?v=22", 0.5, 0.5);
     }
 
     _getWorldSpriteTexture(name) {
       const key = "world:" + name;
       let tex = this._spriteTexCache.get(key);
       if (tex) return tex;
-      tex = this._spriteLoader.load(`/assets/world/${name}.png?v=13`);
+      tex = this._spriteLoader.load(`/assets/world/${name}.webp?v=22`);
       tex.magFilter = THREE.NearestFilter;
       tex.minFilter = THREE.NearestFilter;
       tex.generateMipmaps = false;
@@ -1369,20 +1369,12 @@
     /** Load & cache crisp nearest-neighbor pixel-art hero sprite texture */
     _getHeroSpriteTexture(bpId) {
       if (!bpId) return null;
-      let tex = this._spriteTexCache.get(bpId);
-      if (tex) return tex;
-      tex = this._spriteLoader.load(`/assets/sprites/${bpId}.png?v=21`);
-      tex.magFilter = THREE.LinearFilter;
-      tex.minFilter = THREE.LinearMipmapLinearFilter;
-      tex.generateMipmaps = true;
-      if (THREE.sRGBEncoding) tex.encoding = THREE.sRGBEncoding;
-      this._spriteTexCache.set(bpId, tex);
-      return tex;
+      return this._getAnimTexture(bpId);
     }
 
     // ---- HD hand-painted animation frames (idle/attack for heroes, 4-frame walk cycles for monsters) ----
     _loadAnimManifest() {
-      fetch("/assets/anim/manifest.json?v=21")
+      fetch("/assets/anim/manifest.json?v=22")
         .then((r) => (r.ok ? r.json() : []))
         .then((list) => {
           this.animSet = new Set(Array.isArray(list) ? list : []);
@@ -1404,7 +1396,7 @@
       const key = "anim:" + name;
       let tex = this._spriteTexCache.get(key);
       if (tex) return tex;
-      tex = this._spriteLoader.load(`/assets/anim/${name}.png?v=21`);
+      tex = this._spriteLoader.load(`/assets/anim/${name}.webp?v=22`);
       tex.magFilter = THREE.LinearFilter;
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.generateMipmaps = true;
@@ -1796,7 +1788,7 @@
           : "cast";
 
       const tex = hdAnim ? this._getAnimTexture(t.bp_id) : this._getHeroSpriteTexture(t.bp_id);
-      const texAtk = hdAnim ? this._getAnimTexture(`${t.bp_id}_atk`) : null;
+      const atkName = hdAnim ? `${t.bp_id}_atk` : null;
       const spriteMat = this._makeAnimSpriteMaterial({
         map: tex,
         color: 0xffffff,
@@ -1809,14 +1801,14 @@
       spriteMesh.scale.set(spriteSize, spriteSize, 1);
       spritePivot.add(spriteMesh);
 
-      // Slash heroes leave glowing after-images when they lunge
+      // Slash heroes leave glowing after-images when they lunge (uses idle tex until atk frame lazy-loads!)
       const ghosts = [];
       if (animStyle === "slash") {
         for (let g = 0; g < 2; g++) {
           const gm = new THREE.Mesh(
             this.geo.plane1,
             new THREE.MeshBasicMaterial({
-              map: texAtk || tex,
+              map: tex,
               color: accentHex,
               transparent: true,
               opacity: 0,
@@ -1918,7 +1910,8 @@
         chargeOrbs,
         hdAnim,
         texIdle: tex,
-        texAtk,
+        texAtk: null,
+        atkName,
         lastFire: -1e9,
         charge: 0,
         castFlare: 0,
@@ -2736,7 +2729,7 @@
       const spriteKey = this._pickCreepSpriteKey(c);
       const hdAnim = this._hasAnim(`${spriteKey}_0`);
       const spriteSize = (isFinal ? 78 : isBoss ? 62 : c.bonus ? 44 : isSwarm ? 31 : 39) * (hdAnim ? 1.3 : 1);
-      const frames = hdAnim ? [0, 1, 2, 3].map((i) => this._getAnimTexture(`${spriteKey}_${i}`)) : null;
+      const frames = hdAnim ? [this._getAnimTexture(`${spriteKey}_0`), null, null, null] : null;
 
       // Ground contact shadow beneath monster boots (or beneath flying monster)
       const shadowDisk = new THREE.Mesh(
@@ -2862,6 +2855,7 @@
         isAir,
         isBoss,
         isFinal,
+        spriteKey,
         kind: isAir
           ? "air"
           : isBoss
@@ -3215,6 +3209,20 @@
       }
     }
 
+    getAoiSectorIds() {
+      const out = new Set(this.visibleSectorIds);
+      if (this.sectors.length && this.camTarget.distanceToSquared(this.camGoal) > 4) {
+        const gx = this.camGoal.x;
+        const gz = this.camGoal.z;
+        for (const s of this.sectors) {
+          if (gx >= s.ox - 240 && gx <= s.ox + this.mapW + 240 && gz >= s.oz - 240 && gz <= s.oz + this.mapH + 240) {
+            out.add(s.player_id);
+          }
+        }
+      }
+      return out;
+    }
+
     _isPointVisible(x, z) {
       for (let i = 0; i < this._visibleSectors.length; i++) {
         const s = this._visibleSectors[i];
@@ -3457,9 +3465,17 @@
             }
           }
 
-          // HD frame swap: real attack pose at the strike moment; softer procedural deformation on painted art
+          // HD frame swap: lazy-load attack frame on first visible strike, swap only once decoded (zero flicker!)
           if (rec.hdAnim) {
-            const want = rec.recoil > 0.12 ? rec.texAtk : rec.texIdle;
+            if (rec.recoil > 0.12 && !rec.texAtk && rec.atkName) {
+              rec.texAtk = this._getAnimTexture(rec.atkName);
+            }
+            if (rec.texAtk && rec.texAtk.image && !rec._ghostAtkSynced) {
+              rec._ghostAtkSynced = true;
+              for (const gm of rec.ghosts || []) gm.material.map = rec.texAtk;
+            }
+            const atkReady = rec.texAtk && rec.texAtk.image;
+            const want = rec.recoil > 0.12 && atkReady ? rec.texAtk : rec.texIdle;
             if (rec.spriteMat.map !== want) rec.spriteMat.map = want;
             lean *= 0.6;
             leg = 0;
@@ -3543,12 +3559,14 @@
     _syncCreeps3D(lanes, uiState, now) {
       const elapsedSinceSnap = this.paused ? 0 : Math.min(0.14, (now - this.lastSnapTime) / 1000) * this.simSpeed;
       const seen = new Set();
+      const aoiCulledPids = new Set();
       let hovered = null;
       let bestDist = 30;
       const camPos = this.camera.position;
 
       for (const lane of lanes) {
         const pid = lane.player_id;
+        if (lane._inAoi === false) aoiCulledPids.add(pid);
         const secVis = this.visibleSectorIds.size === 0 || this.visibleSectorIds.has(pid);
         if (!secVis) {
           for (const c of lane.creeps) {
@@ -3662,9 +3680,13 @@
             else if (moving) fi = Math.floor(((((rec.walkPhase * 1.3) / TAU) * 4) % 4 + 4) % 4);
             else fi = rec.frameIdx || 0;
             if (fi !== rec.frameIdx) {
+              if (!rec.frames[fi]) {
+                rec.frames[fi] = this._getAnimTexture(`${rec.spriteKey}_${fi}`);
+              }
+              const nextTex = rec.frames[fi] && rec.frames[fi].image ? rec.frames[fi] : rec.frames[0];
               rec.frameIdx = fi;
-              rec.bodyMat.map = rec.frames[fi];
-              rec.flashMat.map = rec.frames[fi];
+              rec.bodyMat.map = nextTex;
+              rec.flashMat.map = nextTex;
             }
             leg = 0;
             hop *= 0.5;
@@ -3741,7 +3763,9 @@
       for (const [key, rec] of this.creepMeshes.entries()) {
         if (!seen.has(key)) {
           this.creepMeshes.delete(key);
-          if (rec.group.visible && rec.lastDist !== undefined && this.dyingCreeps.length < 48) {
+          const sep = key.indexOf(":");
+          const recPid = sep >= 0 ? key.slice(0, sep) : "";
+          if (!aoiCulledPids.has(recPid) && rec.group.visible && rec.lastDist !== undefined && this.dyingCreeps.length < 48) {
             this._beginCreepDeath(rec, rec.lastDist >= this.pathTotalLen - 30);
           } else {
             this.scene.remove(rec.group);
@@ -4275,12 +4299,21 @@
           const py = sy + t.y * scaleZ;
           ctx.fillRect(px - 1, py - 1, 2.2, 2.2);
         }
-        // Creeps
-        for (const c of lane.creeps) {
-          const px = sx + ((c._rx !== undefined ? c._rx - sec.ox : c.x) * scaleX);
-          const py = sy + ((c._ry !== undefined ? c._ry - sec.oz : c.y) * scaleZ);
-          ctx.fillStyle = c.bonus ? "#facc15" : c.traits.includes("boss") || c.traits.includes("final_boss") ? "#fb923c" : "#ef4444";
-          ctx.fillRect(px - 1, py - 1, 2, 2);
+        // Creeps (live 10Hz inside AOI, or lightweight 1Hz _miniCreeps for off-screen sectors)
+        if (lane.creeps.length) {
+          for (const c of lane.creeps) {
+            const px = sx + ((c._rx !== undefined ? c._rx - sec.ox : c.x) * scaleX);
+            const py = sy + ((c._ry !== undefined ? c._ry - sec.oz : c.y) * scaleZ);
+            ctx.fillStyle = c.bonus ? "#facc15" : c.traits.includes("boss") || c.traits.includes("final_boss") ? "#fb923c" : "#ef4444";
+            ctx.fillRect(px - 1, py - 1, 2, 2);
+          }
+        } else if (lane._miniCreeps && lane._miniCreeps.length) {
+          for (const [nx, ny, kind] of lane._miniCreeps) {
+            const px = sx + nx * sw;
+            const py = sy + ny * sh;
+            ctx.fillStyle = kind === 2 ? "#facc15" : kind === 1 ? "#fb923c" : "#ef4444";
+            ctx.fillRect(px - 1, py - 1, 2, 2);
+          }
         }
       }
 

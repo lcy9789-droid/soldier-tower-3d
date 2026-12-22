@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import gzip
 import hashlib
 import json
 import mimetypes
@@ -21,6 +22,7 @@ import secrets
 import string
 import struct
 import time
+import zlib
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -73,11 +75,18 @@ AI_PERSONALITIES = ("rush", "eco", "utility", "balanced")
 # RFC 6455 WebSocket Connection Wrapper (Pure Python stdlib asyncio)
 # =============================================================================
 class WSClient:
-    def __init__(self, client_id: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    def __init__(
+        self,
+        client_id: str,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        deflate_enabled: bool = False,
+    ):
         self.id = client_id
         self.reader = reader
         self.writer = writer
         self.closed = False
+        self.deflate_enabled = deflate_enabled
         self.name = f"Commander_{client_id[-4:]}"
         self.user_id: int | None = None
         self.user_profile: dict[str, Any] | None = None
@@ -85,25 +94,39 @@ class WSClient:
         self.room_id: str | None = None
         self.view_player_id: str | None = None
         self.sent_tower_revs: dict[str, int] = {}
+        self.sent_static_match: bool = False
+        self.sent_standings_once: bool = False
+        self.aoi_pids: set[str] | None = None
         self._send_lock = asyncio.Lock()
 
     def reset_sync(self) -> None:
         self.sent_tower_revs.clear()
+        self.sent_static_match = False
+        self.sent_standings_once = False
+        self.aoi_pids = None
 
     async def send_json(self, payload: dict[str, Any]) -> None:
         if self.closed:
             return
         try:
             raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            await self.send_frame(0x1, raw)
+            await self.send_frame(0x1, raw, compress=True)
         except Exception:
             self.closed = True
 
-    async def send_frame(self, opcode: int, payload: bytes) -> None:
+    async def send_frame(self, opcode: int, payload: bytes, compress: bool = False) -> None:
         if self.closed:
             return
+        rsv1 = 0
+        if compress and self.deflate_enabled and opcode == 0x1 and len(payload) >= 96:
+            comp = zlib.compressobj(6, zlib.DEFLATED, -15)
+            deflated = comp.compress(payload) + comp.flush(zlib.Z_SYNC_FLUSH)
+            if deflated.endswith(b"\x00\x00\xff\xff"):
+                deflated = deflated[:-4]
+            payload = deflated
+            rsv1 = 0x40
         header = bytearray()
-        header.append(0x80 | (opcode & 0x0F))
+        header.append(0x80 | rsv1 | (opcode & 0x0F))
         length = len(payload)
         if length < 126:
             header.append(length)
@@ -123,8 +146,9 @@ class WSClient:
                 self.closed = True
 
     async def read_text_message(self) -> str | None:
-        """Read one complete RFC 6455 text message, handling Ping/Pong & fragmentation."""
+        """Read one complete RFC 6455 text message, handling Ping/Pong, fragmentation & RFC 7692 deflate."""
         fragments: list[bytes] = []
+        msg_compressed = False
         while not self.closed:
             try:
                 head = await self.reader.readexactly(2)
@@ -134,6 +158,7 @@ class WSClient:
 
             b1, b2 = head[0], head[1]
             fin = (b1 & 0x80) != 0
+            rsv1 = (b1 & 0x40) != 0
             opcode = b1 & 0x0F
             masked = (b2 & 0x80) != 0
             length = b2 & 0x7F
@@ -167,16 +192,31 @@ class WSClient:
             if opcode == 0xA:  # Pong
                 continue
 
-            if opcode in (0x1, 0x0):
+            if opcode == 0x1:
+                fragments.clear()
+                msg_compressed = bool(rsv1 and self.deflate_enabled)
                 fragments.append(data)
-                if fin:
-                    try:
-                        return b"".join(fragments).decode("utf-8")
-                    except UnicodeDecodeError:
-                        return None
+            elif opcode == 0x0:
+                fragments.append(data)
             elif opcode == 0x2:
                 # Ignore unexpected binary frames cleanly
                 fragments.clear()
+                msg_compressed = False
+                continue
+
+            if opcode in (0x1, 0x0) and fin:
+                raw_msg = b"".join(fragments)
+                fragments.clear()
+                if msg_compressed:
+                    try:
+                        decomp = zlib.decompressobj(-15)
+                        raw_msg = decomp.decompress(raw_msg + b"\x00\x00\xff\xff", 1_048_576)
+                    except zlib.error:
+                        return None
+                try:
+                    return raw_msg.decode("utf-8")
+                except UnicodeDecodeError:
+                    return None
         return None
 
     async def close(self) -> None:
@@ -222,6 +262,9 @@ class GameRoom:
         self.mmr_updates: dict[str, dict[str, Any]] = {}
         self._on_match_finished = on_match_finished
         self._sim_task: asyncio.Task | None = None
+        self._bcast_seq: int = 0
+        self._last_bcast_wave: int = -1
+        self._last_alive_count: int = -1
 
     def summary(self) -> dict:
         human_count = sum(1 for p in self.engine.players.values() if not p.is_ai)
@@ -337,8 +380,23 @@ class GameRoom:
             self.engine.flush_fx()
             return
 
-        # Precompute unified all-player delta/full lane caches once per broadcast tick
-        lanes_cache = self.engine.serialize_all_lanes_cache(compact=True)
+        alive_cnt = sum(1 for p in self.engine.players.values() if p.alive)
+        need_any_initial_standings = any(
+            not cl.closed and not cl.sent_standings_once for cl in self.clients.values()
+        )
+        is_1hz = (
+            (self._bcast_seq % 10 == 0)
+            or need_any_initial_standings
+            or (self.engine.global_wave != self._last_bcast_wave)
+            or (alive_cnt != self._last_alive_count)
+            or (self.engine.status == "finished")
+        )
+        self._bcast_seq += 1
+        self._last_bcast_wave = self.engine.global_wave
+        self._last_alive_count = alive_cnt
+
+        # Precompute unified all-player compact building blocks once per broadcast tick
+        lanes_cache = self.engine.serialize_all_lanes_cache(compact=True, include_1hz=is_1hz)
 
         # Pick a valid fallback lane if a spectator's watched player left
         fallback_pid = self.engine.player_order[0] if self.engine.player_order else None
@@ -353,13 +411,26 @@ class GameRoom:
             if not view_pid:
                 continue
             self_pid = cid if cid in self.engine.players else None
+            effective_aoi = (
+                client.aoi_pids
+                if client.aoi_pids is not None
+                else {pid for pid in (self_pid, view_pid) if pid}
+            )
+            need_static = not client.sent_static_match
+            need_standings = is_1hz or (not client.sent_standings_once)
             snap = self.engine.serialize_snapshot(
                 view_pid,
                 self_player_id=self_pid,
                 lanes_cache=lanes_cache,
                 compact=True,
                 known_tower_revs=client.sent_tower_revs,
+                aoi_pids=effective_aoi,
+                include_static=need_static,
+                include_standings=need_standings,
             )
+            client.sent_static_match = True
+            if need_standings:
+                client.sent_standings_once = True
             snap["room_id"] = self.id
             snap["host_id"] = self.host_id
             snap["view_player_id"] = view_pid
@@ -384,6 +455,13 @@ class SoldierTowerServer:
         self.queue_countdown: int = 0
         self._queue_task: asyncio.Task | None = None
         self._catalog_cache = self._build_catalog()
+        self._catalog_json_bytes = json.dumps(
+            self._catalog_cache, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        self._catalog_gz_bytes = gzip.compress(self._catalog_json_bytes, compresslevel=6)
+        self._catalog_etag = f'"{hashlib.sha1(self._catalog_json_bytes).hexdigest()[:16]}"'
+        # RAM cache for compressible static files (HTML/CSS/JS/JSON/SVG): path -> (mtime_ns, etag, raw, gz, ctype)
+        self._static_cache: dict[str, tuple[int, str, bytes, bytes, str]] = {}
 
     def _build_catalog(self) -> dict:
         return {
@@ -674,23 +752,34 @@ class SoldierTowerServer:
             writer.close()
             return
 
-        # WebSocket Upgrade check
+        # WebSocket Upgrade check (with RFC 7692 permessage-deflate negotiation)
         if headers.get("upgrade", "").lower() == "websocket" and path.startswith("/ws"):
             ws_key = headers.get("sec-websocket-key", "")
             if not ws_key:
                 await self._send_http(writer, 400, "Bad Request", b"Missing Sec-WebSocket-Key")
                 return
             accept = base64.b64encode(hashlib.sha1((ws_key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+            ws_ext = headers.get("sec-websocket-extensions", "").lower()
+            use_deflate = "permessage-deflate" in ws_ext
+            ext_hdr = (
+                "Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover\r\n"
+                if use_deflate
+                else ""
+            )
             resp = (
                 "HTTP/1.1 101 Switching Protocols\r\n"
                 "Upgrade: websocket\r\n"
                 "Connection: Upgrade\r\n"
-                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n"
+                f"{ext_hdr}\r\n"
             ).encode("ascii")
             writer.write(resp)
             await writer.drain()
-            await self._handle_ws_session(reader, writer)
+            await self._handle_ws_session(reader, writer, deflate_enabled=use_deflate)
             return
+
+        accepts_gzip = "gzip" in headers.get("accept-encoding", "").lower()
+        if_none_match = headers.get("if-none-match", "")
 
         # Helper to extract Bearer token
         auth_hdr = headers.get("authorization", "")
@@ -742,8 +831,11 @@ class SoldierTowerServer:
             else:
                 prof = self.accounts.get_profile_with_history(user["id"], limit=15)
                 payload = {"ok": True, "user": prof["user"], "recent_matches": prof["recent_matches"]} if prof else {"ok": False, "user": None, "recent_matches": []}
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            await self._send_http(writer, 200, "OK", body, "application/json; charset=utf-8", head_only=(method == "HEAD"))
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            await self._send_http(
+                writer, 200, "OK", body, "application/json; charset=utf-8",
+                head_only=(method == "HEAD"), accepts_gzip=accepts_gzip,
+            )
             return
 
         if path == "/api/leaderboard" and method in ("GET", "HEAD"):
@@ -755,8 +847,11 @@ class SoldierTowerServer:
                 "speedrun_top": self.accounts.get_speedrun_leaderboard(difficulty=diff, limit=50),
                 **self._server_stats_payload(),
             }
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            await self._send_http(writer, 200, "OK", body, "application/json; charset=utf-8", head_only=(method == "HEAD"))
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            await self._send_http(
+                writer, 200, "OK", body, "application/json; charset=utf-8",
+                head_only=(method == "HEAD"), accepts_gzip=accepts_gzip,
+            )
             return
 
         # Standard HTTP static / API handling
@@ -770,33 +865,94 @@ class SoldierTowerServer:
             return
 
         if path == "/api/catalog":
-            body = json.dumps(self._catalog_cache, ensure_ascii=False).encode("utf-8")
-            await self._send_http(writer, 200, "OK", body, "application/json; charset=utf-8", head_only=(method == "HEAD"))
+            cat_cache = "public, max-age=300"
+            if self._etag_matches(if_none_match, self._catalog_etag):
+                await self._send_http(
+                    writer, 304, "Not Modified", b"", "application/json; charset=utf-8",
+                    head_only=True, cache_control=cat_cache, etag=self._catalog_etag, vary_encoding=True,
+                )
+                return
+            cat_body = self._catalog_gz_bytes if accepts_gzip else self._catalog_json_bytes
+            await self._send_http(
+                writer, 200, "OK", cat_body, "application/json; charset=utf-8",
+                head_only=(method == "HEAD"), cache_control=cat_cache,
+                etag=self._catalog_etag, content_encoding=("gzip" if accepts_gzip else None), vary_encoding=True,
+            )
             return
 
-        # Serve static assets from web/
+        # Serve static assets from web/ (with ETag/304, pre-cached gzip for text/JS/CSS/HTML, and 1-year immutable cache)
         rel = "index.html" if path in ("", "/") else path.lstrip("/")
         try:
             file_path = (WEB_DIR / rel).resolve()
             if not str(file_path).startswith(str(WEB_DIR.resolve())) or not file_path.is_file():
                 await self._send_http(writer, 404, "Not Found", b"Not Found")
                 return
-            content = file_path.read_bytes()
+            st = file_path.stat()
+            is_immutable = ("v" in query) or path.startswith("/assets/") or path.startswith("/vendor/")
+            cache_hdr = "public, max-age=31536000, immutable" if is_immutable else "no-cache"
+
             ctype, _ = mimetypes.guess_type(str(file_path))
             if not ctype:
                 ctype = "application/octet-stream"
-            if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            is_text = (
+                ctype.startswith("text/")
+                or ctype in ("application/javascript", "application/x-javascript", "application/json", "image/svg+xml")
+            )
+            if ctype.startswith("text/") or ctype in ("application/javascript", "application/x-javascript", "application/json"):
                 ctype += "; charset=utf-8"
-            cache_hdr = (
-                "public, max-age=86400, immutable"
-                if path.startswith("/assets/") or path.startswith("/vendor/")
-                else "no-cache"
-            )
-            await self._send_http(
-                writer, 200, "OK", content, ctype, head_only=(method == "HEAD"), cache_control=cache_hdr
-            )
+
+            if is_text:
+                key = str(file_path)
+                cached = self._static_cache.get(key)
+                if not cached or cached[0] != st.st_mtime_ns:
+                    raw_bytes = file_path.read_bytes()
+                    etag = f'"{hashlib.sha1(raw_bytes).hexdigest()[:16]}"'
+                    gz_bytes = gzip.compress(raw_bytes, compresslevel=6)
+                    cached = (st.st_mtime_ns, etag, raw_bytes, gz_bytes, ctype)
+                    self._static_cache[key] = cached
+                _, etag, raw_bytes, gz_bytes, ctype = cached
+                if self._etag_matches(if_none_match, etag):
+                    await self._send_http(
+                        writer, 304, "Not Modified", b"", ctype,
+                        head_only=True, cache_control=cache_hdr, etag=etag, vary_encoding=True,
+                    )
+                    return
+                use_gz = accepts_gzip and len(gz_bytes) < len(raw_bytes)
+                await self._send_http(
+                    writer, 200, "OK", gz_bytes if use_gz else raw_bytes, ctype,
+                    head_only=(method == "HEAD"), cache_control=cache_hdr,
+                    etag=etag, content_encoding=("gzip" if use_gz else None), vary_encoding=True,
+                )
+            else:
+                etag = f'W/"{st.st_mtime_ns:x}-{st.st_size:x}"'
+                if self._etag_matches(if_none_match, etag):
+                    await self._send_http(
+                        writer, 304, "Not Modified", b"", ctype,
+                        head_only=True, cache_control=cache_hdr, etag=etag,
+                    )
+                    return
+                content = b"" if method == "HEAD" else file_path.read_bytes()
+                await self._send_http(
+                    writer, 200, "OK", content, ctype,
+                    head_only=(method == "HEAD"), cache_control=cache_hdr,
+                    etag=etag, content_length_override=st.st_size,
+                )
         except Exception:
             await self._send_http(writer, 500, "Internal Server Error", b"Server Error")
+
+    @staticmethod
+    def _etag_matches(if_none_match: str, etag: str) -> bool:
+        if not if_none_match or not etag:
+            return False
+        raw = if_none_match.strip()
+        if raw == "*":
+            return True
+        norm = etag[2:] if etag.startswith("W/") else etag
+        for token in raw.split(","):
+            t = token.strip()
+            if t == etag or (t[2:] if t.startswith("W/") else t) == norm:
+                return True
+        return False
 
     async def _send_http(
         self,
@@ -807,16 +963,37 @@ class SoldierTowerServer:
         content_type: str = "text/plain; charset=utf-8",
         head_only: bool = False,
         cache_control: str = "no-cache",
+        etag: str | None = None,
+        content_encoding: str | None = None,
+        accepts_gzip: bool = False,
+        vary_encoding: bool = False,
+        content_length_override: int | None = None,
     ) -> None:
-        header = (
-            f"HTTP/1.1 {code} {reason}\r\n"
-            f"Content-Type: {content_type}\r\n"
-            f"Content-Length: {len(body)}\r\n"
-            f"Cache-Control: {cache_control}\r\n"
-            "Connection: close\r\n\r\n"
-        ).encode("ascii")
+        if accepts_gzip and not content_encoding and code == 200 and len(body) >= 256:
+            gz = gzip.compress(body, compresslevel=6)
+            if len(gz) < len(body):
+                body = gz
+                content_encoding = "gzip"
+            vary_encoding = True
+        elif accepts_gzip and code == 200:
+            vary_encoding = True
+
+        lines = [f"HTTP/1.1 {code} {reason}"]
+        if code != 304:
+            clen = content_length_override if (content_length_override is not None and not content_encoding) else len(body)
+            lines.append(f"Content-Type: {content_type}")
+            lines.append(f"Content-Length: {clen}")
+        lines.append(f"Cache-Control: {cache_control}")
+        if etag:
+            lines.append(f"ETag: {etag}")
+        if content_encoding:
+            lines.append(f"Content-Encoding: {content_encoding}")
+        if vary_encoding or content_encoding:
+            lines.append("Vary: Accept-Encoding")
+        lines.append("Connection: close")
+        header = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
         try:
-            writer.write(header if head_only else header + body)
+            writer.write(header if (head_only or code == 304) else header + body)
             await writer.drain()
         except Exception:
             pass
@@ -830,9 +1007,14 @@ class SoldierTowerServer:
     # =========================================================================
     # WebSocket Session & Message Router
     # =========================================================================
-    async def _handle_ws_session(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _handle_ws_session(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        deflate_enabled: bool = False,
+    ) -> None:
         client_id = "u_" + secrets.token_hex(4)
-        client = WSClient(client_id, reader, writer)
+        client = WSClient(client_id, reader, writer, deflate_enabled=deflate_enabled)
         self.clients[client_id] = client
 
         await client.send_json({
@@ -900,6 +1082,8 @@ class SoldierTowerServer:
             room = self.rooms.get(client.room_id or "")
             if room and client.id in room.engine.players:
                 self._apply_account_to_player(client, room.engine.players[client.id])
+                for cl in room.clients.values():
+                    cl.sent_static_match = False
                 if room.engine.status == "lobby":
                     await room.broadcast_lobby()
             await client.send_json({"type": "auth_ok", "user": user})
@@ -928,6 +1112,8 @@ class SoldierTowerServer:
                 room = self.rooms.get(client.room_id or "")
                 if room and client.id in room.engine.players:
                     room.engine.players[client.id].name = name
+                    for cl in room.clients.values():
+                        cl.sent_static_match = False
                     if room.engine.status == "lobby":
                         await room.broadcast_lobby()
             return
@@ -1168,6 +1354,9 @@ class SoldierTowerServer:
             if not res["ok"]:
                 await client.send_json({"type": "toast", "level": "error", "message": res["error"]})
                 return
+            room._bcast_seq = 0
+            room._last_bcast_wave = -1
+            room._last_alive_count = -1
             for cid, cl in room.clients.items():
                 cl.reset_sync()
                 cl.view_player_id = cid if cid in eng.players else (eng.player_order[0] if eng.player_order else None)
@@ -1180,6 +1369,9 @@ class SoldierTowerServer:
             room.stop_loop()
             room.results_recorded = False
             room.mmr_updates = {}
+            room._bcast_seq = 0
+            room._last_bcast_wave = -1
+            room._last_alive_count = -1
             eng.status = "lobby"
             eng.global_wave = 0
             for cl in room.clients.values():
@@ -1201,18 +1393,43 @@ class SoldierTowerServer:
             await self.broadcast_room_list()
             return
 
-        # In-Game View & Speed Controls
+        # In-Game Camera AOI, View & Speed Controls
+        if action == "set_aoi":
+            raw_pids = msg.get("pids")
+            if isinstance(raw_pids, list):
+                new_aoi = {str(x) for x in raw_pids[:12] if str(x) in eng.players}
+                prev_aoi = client.aoi_pids or set()
+                # Refresh exact tower angles/kills for any sector newly entering the camera frustum
+                for pid in new_aoi - prev_aoi:
+                    client.sent_tower_revs.pop(pid, None)
+                client.aoi_pids = new_aoi
+            return
+
         if action == "set_view_lane":
             target_pid = str(msg.get("player_id", ""))
             if target_pid in eng.players:
                 client.view_player_id = target_pid
+                if client.aoi_pids is not None and target_pid not in client.aoi_pids:
+                    client.aoi_pids.add(target_pid)
+                    client.sent_tower_revs.pop(target_pid, None)
                 if eng.status != "lobby":
+                    self_pid = client.id if client.id in eng.players else None
+                    effective_aoi = (
+                        client.aoi_pids
+                        if client.aoi_pids is not None
+                        else {pid for pid in (self_pid, target_pid) if pid}
+                    )
                     snap = eng.serialize_snapshot(
                         target_pid,
-                        self_player_id=client.id if client.id in eng.players else None,
+                        self_player_id=self_pid,
                         compact=True,
                         known_tower_revs=client.sent_tower_revs,
+                        aoi_pids=effective_aoi,
+                        include_static=not client.sent_static_match,
+                        include_standings=not client.sent_standings_once,
                     )
+                    client.sent_static_match = True
+                    client.sent_standings_once = True
                     snap["room_id"] = room.id
                     snap["host_id"] = room.host_id
                     snap["view_player_id"] = target_pid
