@@ -197,7 +197,7 @@ def test_racial_passives_active() -> None:
 
 def test_full_75_wave_balance_sweep() -> None:
     """Run solo Pro 75R sweeps across single-type, AOE, multi-type, and hidden builders + 4P PvP match."""
-    for bid in ("soldier", "nikke", "protoss", "undead", "tauren", "dragon", "zerg", "hidden_jjk"):
+    for bid in ("soldier", "nikke", "protoss", "undead", "tauren", "dragon", "zerg", "strawhat", "hidden_jjk", "hidden_heroes"):
         eng = SoldierTDEngine(GameConfig(max_waves=75, prep_seconds=0.5, trigger_delay=3.0, difficulty="classic"), seed=77)
         eng.add_player("pro", f"Pro_{bid}", is_ai=True, ai_difficulty="pro", builder_id=bid)
         eng.start_match()
@@ -209,10 +209,10 @@ def test_full_75_wave_balance_sweep() -> None:
         slow_cnt = sum(1 for t in p.towers if t.blueprint_id == "common_slow")
         shred_cnt = sum(1 for t in p.towers if t.blueprint_id == "common_shred")
         print(
-            f"  [Solo 75R Classic] {bid:12s} -> wave={eng.global_wave:2d}, cleared={p.highest_cleared_wave:2d}, "
+            f"  [Solo 75R Classic] {bid:13s} -> wave={eng.global_wave:2d}, cleared={p.highest_cleared_wave:2d}, "
             f"alive={str(p.alive):5s}, lives={p.lives:2d}, slow={slow_cnt}, shred={shred_cnt}, kills={p.total_kills:4d}, status={eng.status}"
         )
-        assert p.highest_cleared_wave >= 45, f"{bid} Pro AI should push deep into endgame (>=45), got {p.highest_cleared_wave}"
+        assert p.alive and p.highest_cleared_wave == 75, f"{bid} Pro AI must clear all 75 waves, got {p.highest_cleared_wave}"
 
     eng4 = SoldierTDEngine(GameConfig(max_waves=75, prep_seconds=0.5, trigger_delay=5.0, difficulty="classic"), seed=42)
     eng4.add_player("p1", "Easy_Terran", is_ai=True, ai_difficulty="easy", builder_id="soldier")
@@ -225,13 +225,17 @@ def test_full_75_wave_balance_sweep() -> None:
         if eng4.status == "finished":
             break
     print(f"  [4P Match Classic] status={eng4.status} wave={eng4.global_wave} winner={eng4.winner_id} ({eng4.win_reason})")
-    for st in eng4.get_standings():
+    standings = eng4.get_standings()
+    for st in standings:
         print(
             f"    #{st['rank']} {st['name']:12s} ({st['builder_id']:8s}) alive={str(st['alive']):5s} "
             f"lives={st['lives']:2d} cleared={st['highest_cleared_wave']:2d} first={st['first_clears']:2d}"
         )
     assert eng4.status == "finished"
-    print("[PASS] 75-wave balance sweep completed.")
+    assert eng4.winner_id in ("p3", "p4"), f"Expected Hard or Pro AI to win 4P match, got {eng4.winner_id}"
+    rank_by_id = {st["id"]: st["rank"] for st in standings}
+    assert rank_by_id["p4"] < rank_by_id["p1"] and rank_by_id["p3"] < rank_by_id["p1"], "Hard/Pro AI must outrank Easy AI"
+    print("[PASS] 75-wave balance sweep & AI skill ladder verified.")
 
 
 if __name__ == "__main__":

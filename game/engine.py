@@ -268,13 +268,15 @@ class PlayerState:
         tr = self.builder.trait
         wave_bonus = tr.wave_dmg_scaling * max(0, current_wave) if tr.wave_dmg_scaling > 0 else 0.0
         burst_bonus = tr.burst_dmg_bonus if self.is_full_burst_active(game_time) else 0.0
-        return 1.0 + self.lumber_upgrades["attack"] * 0.08 + wave_bonus + burst_bonus
+        atk_step = LUMBER_UPGRADES["attack"]["bonus_per_level"]
+        return 1.0 + self.lumber_upgrades["attack"] * atk_step + wave_bonus + burst_bonus
 
     def global_spd_mult(self, game_time: float = 0.0) -> float:
         tr = self.builder.trait
         rage = tr.rage_spd_bonus if (tr.rage_spd_bonus > 0 and self.lives < self.max_lives) else 0.0
         burst_spd = tr.burst_spd_bonus if self.is_full_burst_active(game_time) else 0.0
-        return 1.0 + self.lumber_upgrades["speed"] * 0.06 + rage + burst_spd
+        spd_step = LUMBER_UPGRADES["speed"]["bonus_per_level"]
+        return 1.0 + self.lumber_upgrades["speed"] * spd_step + rage + burst_spd
 
 
 class SoldierTDEngine:
@@ -914,8 +916,12 @@ class SoldierTDEngine:
             eff_spd = st["attack_speed"] * (1.0 + t.aura_spd_bonus) * g_spd
             t.cooldown = 1.0 / max(0.15, eff_spd)
 
-            # Soul stack kill scaling (Shadow Monarch: +1.5% per 10 kills, max +45%!)
-            soul_bonus = min(0.45, (t.kills // 10) * tr.soul_stack_per_10kills) if tr.soul_stack_per_10kills > 0 else 0.0
+            # Soul stack kill scaling (Shadow Monarch: +2.2% per 10 kills, max +66%!)
+            soul_bonus = (
+                min(0.66, (t.kills // 10) * tr.soul_stack_per_10kills)
+                if tr.soul_stack_per_10kills > 0 and not bp.is_shared
+                else 0.0
+            )
             raw_dmg = st["damage"] * (1.0 + t.aura_dmg_bonus + t.trait_dmg_bonus + soul_bonus) * g_dmg
 
             primary = targets[0]
