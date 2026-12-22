@@ -476,6 +476,42 @@
     }
   }
 
+  function _smoothRamp(w, wStart, wFull) {
+    if (w <= wStart) return 0;
+    if (w >= wFull) return 1;
+    const t = (w - wStart) / (wFull - wStart);
+    return t * t * (3 - 2 * t);
+  }
+
+  function scaleWaveInfo(winfo, difficulty) {
+    if (!winfo || !difficulty || difficulty === "classic") return winfo;
+    let hpMult = 1;
+    let armMult = 1;
+    let armAdd = 0;
+    let spdMult = 1;
+    if (difficulty === "hell") {
+      const w = Math.max(1, winfo.wave || 1);
+      const m2 = _smoothRamp(w, 50, 74);
+      hpMult = 1.0 + 0.15 * _smoothRamp(w, 8, 50) + 0.33 * m2;
+      armMult = 1.0 + 0.05 * _smoothRamp(w, 15, 50) + 0.09 * m2;
+      armAdd = 2.0 * _smoothRamp(w, 18, 50) + 3.4 * m2;
+      spdMult = 1.0 + 0.03 * _smoothRamp(w, 15, 50) + 0.05 * m2;
+    } else {
+      const dm = app.catalog && app.catalog.difficulties && app.catalog.difficulties[difficulty];
+      if (!dm) return winfo;
+      hpMult = dm.hp_mult || 1;
+      armMult = dm.armor_mult || 1;
+      armAdd = dm.armor_add || 0;
+      spdMult = dm.speed_mult || 1;
+    }
+    return {
+      ...winfo,
+      hp: Math.max(35, Math.round(winfo.hp * hpMult)),
+      armor: Math.round(Math.max(0, winfo.armor * armMult + armAdd) * 10) / 10,
+      speed: Math.round(winfo.speed * spdMult * 10) / 10,
+    };
+  }
+
   function hydrateGameState(state) {
     if (!state) return state;
     state.events = state.events || [];
@@ -525,11 +561,12 @@
       }
       delete state.p_static;
     }
+    const diff = (state.config && state.config.difficulty) || "classic";
     if (!state.current_wave_info && state.global_wave > 0) {
-      state.current_wave_info = app.wavesByNum[state.global_wave] || null;
+      state.current_wave_info = scaleWaveInfo(app.wavesByNum[state.global_wave] || null, diff);
     }
     if (!state.next_wave_info && state.global_wave < state.max_waves) {
-      state.next_wave_info = app.wavesByNum[state.global_wave + 1] || null;
+      state.next_wave_info = scaleWaveInfo(app.wavesByNum[state.global_wave + 1] || null, diff);
     }
 
     const grid = (app.catalog && app.catalog.grid) || {};

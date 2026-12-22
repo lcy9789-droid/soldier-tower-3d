@@ -45,6 +45,7 @@ from .constants import (
     compute_wc3_damage,
     is_buildable_tile,
     position_along_path,
+    scale_wave_stats,
 )
 from .waves import WAVES, WaveDef, get_wave, make_bonus_unit_stats
 
@@ -950,11 +951,11 @@ class SoldierTDEngine:
         self._check_player_wave_clears(p)
 
     def _spawn_creep(self, p: PlayerState, wdef: WaveDef) -> None:
-        dmod = DIFFICULTY_MODS.get(self.config.difficulty, DIFFICULTY_MODS["classic"])
         x0, y0 = position_along_path(0.0)
-        hp = max(35.0, float(round(wdef.hp * dmod["hp_mult"])))
-        armor = round(max(0.0, wdef.armor * dmod["armor_mult"] + dmod["armor_add"]), 1)
-        speed = round(wdef.speed * dmod["speed_mult"], 1)
+        hp_i, armor, speed = scale_wave_stats(
+            wdef.hp, wdef.armor, wdef.speed, wdef.wave, self.config.difficulty
+        )
+        hp = float(hp_i)
         c = Creep(
             id=p.next_creep_id,
             wave_num=wdef.wave,
@@ -2064,9 +2065,13 @@ class SoldierTDEngine:
                 snap["events"] = list(self.global_events)
             return snap
 
-        curr_wave_def = get_wave(self.global_wave).to_dict() if self.global_wave > 0 else None
+        curr_wave_def = (
+            get_wave(self.global_wave).to_dict(self.config.difficulty)
+            if self.global_wave > 0
+            else None
+        )
         next_wave_def = (
-            get_wave(self.global_wave + 1).to_dict()
+            get_wave(self.global_wave + 1).to_dict(self.config.difficulty)
             if self.global_wave < self.config.max_waves
             else None
         )

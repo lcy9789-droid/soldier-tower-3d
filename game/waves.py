@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .constants import scale_wave_stats
+
 
 @dataclass(frozen=True)
 class WaveDef:
@@ -36,15 +38,18 @@ class WaveDef:
     def is_boss(self) -> bool:
         return "boss" in self.traits or "final_boss" in self.traits
 
-    def to_dict(self) -> dict:
+    def to_dict(self, difficulty: str = "classic") -> dict:
+        hp, armor, speed = scale_wave_stats(
+            self.hp, self.armor, self.speed, self.wave, difficulty or "classic"
+        )
         return {
             "wave": self.wave,
             "name": self.name,
             "armor_type": self.armor_type,
-            "armor": self.armor,
-            "hp": self.hp,
+            "armor": armor,
+            "hp": hp,
             "count": self.count,
-            "speed": self.speed,
+            "speed": speed,
             "bounty": self.bounty,
             "clear_bonus": self.clear_bonus,
             "traits": list(self.traits),

@@ -236,26 +236,84 @@ MAX_PLAYERS = 8
 DIFFICULTY_MODS: dict[str, dict] = {
     "normal": {
         "label": "입문 (쉬움)",
+        "desc": "몬스터 체력 ×0.70 · 방어 ×0.78 · 이속 ×0.90",
         "hp_mult": 0.70,
         "armor_mult": 0.78,
         "armor_add": 0.0,
         "speed_mult": 0.90,
+        "progressive": False,
     },
     "classic": {
         "label": "원작 솔타 (표준)",
+        "desc": "원작 워크3 솔저타워 v7.5 표준 밸런스 (×1.00)",
         "hp_mult": 1.00,
         "armor_mult": 1.00,
         "armor_add": 0.0,
         "speed_mult": 1.00,
+        "progressive": False,
     },
     "hell": {
-        "label": "지옥문 (극한)",
-        "hp_mult": 1.32,
-        "armor_mult": 1.12,
-        "armor_add": 5.0,
+        "label": "지옥문 (점진 극한)",
+        "desc": "초반(1~8R) 표준 빌드업 후 중·후반 지옥불 급상승 (최종 체력 ×1.48 · 방어 +5.4)",
+        "hp_mult": 1.48,
+        "armor_mult": 1.14,
+        "armor_add": 5.4,
         "speed_mult": 1.08,
+        "progressive": True,
     },
 }
+
+
+def _smooth_ramp(wave_num: int, w_start: int, w_full: int) -> float:
+    """Cubic Hermite smoothstep ramp in [0.0, 1.0] between w_start and w_full."""
+    if wave_num <= w_start:
+        return 0.0
+    if wave_num >= w_full:
+        return 1.0
+    t = (wave_num - w_start) / float(w_full - w_start)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def get_difficulty_wave_mods(difficulty: str, wave_num: int) -> dict[str, float]:
+    """Return wave-specific stat multipliers/bonuses for the given difficulty.
+
+    On 'hell', Waves 1-8 remain at Classic 1.00x so the strict 20G opening economy
+    (before 45G Slow and 75G Armor-Shred totems are affordable) is decided by tower
+    placement and matchup skill rather than an unavoidable stat wall. Difficulty
+    ramps smoothly across midgame (W9-50) and surges steeply across Hell Gate &
+    Final Apocalypse (W51-75) as bounty income and high-tier towers come online.
+    """
+    if difficulty == "hell":
+        w = max(1, int(wave_num))
+        m2 = _smooth_ramp(w, 50, 74)
+        return {
+            "hp_mult": 1.00 + 0.15 * _smooth_ramp(w, 8, 50) + 0.33 * m2,
+            "armor_mult": 1.00 + 0.05 * _smooth_ramp(w, 15, 50) + 0.09 * m2,
+            "armor_add": 0.0 + 2.0 * _smooth_ramp(w, 18, 50) + 3.4 * m2,
+            "speed_mult": 1.00 + 0.03 * _smooth_ramp(w, 15, 50) + 0.05 * m2,
+        }
+    dmod = DIFFICULTY_MODS.get(difficulty, DIFFICULTY_MODS["classic"])
+    return {
+        "hp_mult": float(dmod["hp_mult"]),
+        "armor_mult": float(dmod["armor_mult"]),
+        "armor_add": float(dmod["armor_add"]),
+        "speed_mult": float(dmod["speed_mult"]),
+    }
+
+
+def scale_wave_stats(
+    hp: int | float,
+    armor: float,
+    speed: float,
+    wave_num: int,
+    difficulty: str = "classic",
+) -> tuple[int, float, float]:
+    """Return difficulty-adjusted (hp, armor, speed) for a wave."""
+    mods = get_difficulty_wave_mods(difficulty, wave_num)
+    scaled_hp = max(35, int(round(hp * mods["hp_mult"])))
+    scaled_armor = round(max(0.0, armor * mods["armor_mult"] + mods["armor_add"]), 1)
+    scaled_speed = round(speed * mods["speed_mult"], 1)
+    return scaled_hp, scaled_armor, scaled_speed
 
 LUMBER_UPGRADES = {
     "attack": {

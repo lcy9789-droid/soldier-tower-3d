@@ -10,9 +10,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from game.builders import BUILDERS, HIDDEN_BUILDERS, REGULAR_BUILDERS, SHARED_TOWERS
-from game.constants import LUMBER_UPGRADES, compute_wc3_damage, wc3_armor_multiplier
+from game.constants import (
+    LUMBER_UPGRADES,
+    compute_wc3_damage,
+    get_difficulty_wave_mods,
+    scale_wave_stats,
+    wc3_armor_multiplier,
+)
 from game.engine import GameConfig, SoldierTDEngine
-from game.waves import WAVES
+from game.waves import WAVES, get_wave
 
 
 def test_wc3_combat_math() -> None:
@@ -238,6 +244,66 @@ def test_full_75_wave_balance_sweep() -> None:
     print("[PASS] 75-wave balance sweep & AI skill ladder verified.")
 
 
+def test_hell_difficulty_progressive_balance() -> None:
+    """Verify Hellfire ('hell') eliminates unfair early stat-checks while preserving hardcore endgame scaling."""
+    # 1. Early opening (W1-8) matches Classic so 20G starts aren't forced-leak stat walls,
+    #    flat bonus armor waits until Shred totem economy (W19+), and W51-75 surges to peak Hellfire.
+    for w in range(1, 9):
+        m = get_difficulty_wave_mods("hell", w)
+        assert m["hp_mult"] == 1.0 and m["armor_mult"] == 1.0 and m["armor_add"] == 0.0 and m["speed_mult"] == 1.0
+    assert get_difficulty_wave_mods("hell", 18)["armor_add"] == 0.0
+    m30 = get_difficulty_wave_mods("hell", 30)
+    m50 = get_difficulty_wave_mods("hell", 50)
+    m75 = get_difficulty_wave_mods("hell", 75)
+    assert 1.0 < m30["hp_mult"] < m50["hp_mult"] < m75["hp_mult"]
+    assert 0.0 < m30["armor_add"] < m50["armor_add"] < m75["armor_add"]
+    assert m75["hp_mult"] >= 1.45 and m75["armor_add"] >= 5.0 and m75["speed_mult"] >= 1.08
+
+    # HUD preview wave serialization reflects difficulty-adjusted stats
+    w1_classic = get_wave(1).to_dict("classic")
+    w1_hell = get_wave(1).to_dict("hell")
+    w75_classic = get_wave(75).to_dict("classic")
+    w75_hell = get_wave(75).to_dict("hell")
+    assert w1_hell["hp"] == w1_classic["hp"] and w1_hell["armor"] == w1_classic["armor"]
+    assert w75_hell["hp"] > int(w75_classic["hp"] * 1.40) and w75_hell["armor"] > w75_classic["armor"] + 5.0
+    hp75, arm75, _ = scale_wave_stats(w75_classic["hp"], w75_classic["armor"], w75_classic["speed"], 75, "hell")
+    assert w75_hell["hp"] == hp75 and w75_hell["armor"] == arm75
+
+    # 2. Skilled Pro AI clears 75R Hellfire across diverse archetypes (including non-piercing & multi-type),
+    #    without early-game wipeouts, while unoptimized Easy AI fails midgame.
+    for bid in ("soldier", "tauren", "shadow", "undead", "hidden_heroes", "hidden_legion"):
+        eng = SoldierTDEngine(GameConfig(max_waves=75, prep_seconds=0.5, trigger_delay=3.0, difficulty="hell"), seed=77)
+        eng.add_player("pro", f"ProHell_{bid}", is_ai=True, ai_difficulty="pro", builder_id=bid)
+        eng.start_match()
+        w10_lives = None
+        for _ in range(20 * 2400):
+            eng.step(0.05)
+            if eng.global_wave == 11 and w10_lives is None:
+                w10_lives = eng.players["pro"].lives
+            if eng.status == "finished":
+                break
+        p = eng.players["pro"]
+        print(
+            f"  [Solo 75R Hell] {bid:13s} -> W10_lives={w10_lives:2d}, cleared={p.highest_cleared_wave:2d}, "
+            f"alive={str(p.alive):5s}, end_lives={p.lives:2d}, leaks={p.leaks:2d}"
+        )
+        assert (w10_lives or 0) >= 14, f"{bid} should survive early Hellfire cleanly (got {w10_lives} lives at W10)"
+        assert p.alive and p.highest_cleared_wave == 75, f"{bid} Pro AI must clear 75R Hellfire, got W{p.highest_cleared_wave}"
+
+    eng_easy = SoldierTDEngine(GameConfig(max_waves=75, prep_seconds=0.5, trigger_delay=3.0, difficulty="hell"), seed=77)
+    eng_easy.add_player("easy", "EasyHell_Terran", is_ai=True, ai_difficulty="easy", builder_id="soldier")
+    eng_easy.start_match()
+    for _ in range(20 * 2400):
+        eng_easy.step(0.05)
+        if eng_easy.status == "finished":
+            break
+    p_easy = eng_easy.players["easy"]
+    assert not p_easy.alive and p_easy.highest_cleared_wave < 50, (
+        f"Unoptimized Easy AI should not clear Hellfire (reached W{p_easy.highest_cleared_wave})"
+    )
+    print("[PASS] Hellfire progressive curve & 75-wave skill check verified.")
+
+
 if __name__ == "__main__":
     test_wc3_combat_math()
     test_builders_and_waves_integrity()
@@ -246,4 +312,5 @@ if __name__ == "__main__":
     test_strategic_placement_matters()
     test_racial_passives_active()
     test_full_75_wave_balance_sweep()
+    test_hell_difficulty_progressive_balance()
     print("\nALL BALANCE & ENGINE TESTS PASSED!")
