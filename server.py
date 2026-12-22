@@ -52,6 +52,7 @@ from game.waves import WAVES
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WEB_DIR = Path(__file__).resolve().parent / "web"
+mimetypes.add_type("image/webp", ".webp")
 
 AI_NAMES = [
     "서리군주[AI]",
